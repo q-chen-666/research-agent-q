@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Reviewer Skills - OnTarget</title>
+    <link rel="icon" type="image/jpeg" href="/static/images/logo.jpg">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        :root {
+            --bg: #f7f8f5;
+            --card: #ffffff;
+            --primary: #5a9a8f;
+            --primary-dark: #45776e;
+            --secondary: #eef2ee;
+            --text: #37403c;
+            --muted: #6f7773;
+            --border: #dde4de;
+            --danger: #c96666;
+            --radius: 16px;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            background: linear-gradient(180deg, #f7f8f5 0%, #eef4f1 100%);
+            color: var(--text);
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 32px 20px 48px;
+        }
+        .topbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 16px;
+            margin-bottom: 24px;
+        }
+        .title h1 { margin: 0 0 8px; font-size: 28px; }
+        .title p { margin: 0; color: var(--muted); line-height: 1.7; }
+        .btn {
+            border: none;
+            border-radius: 999px;
+            padding: 10px 16px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        .btn-primary {
+            background: var(--primary);
+            color: white;
+        }
+        .btn-primary:hover { background: var(--primary-dark); }
+        .btn-secondary {
+            background: white;
+            border: 1px solid var(--border);
+            color: var(--text);
+        }
+        .layout {
+            display: grid;
+            grid-template-columns: 1.2fr 1fr;
+            gap: 20px;
+        }
+        .card {
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            padding: 20px;
+            box-shadow: 0 10px 24px rgba(55, 64, 60, 0.05);
+        }
+        .card h2 {
+            margin: 0 0 14px;
+            font-size: 18px;
+        }
+        .skills-grid {
+            display: grid;
+            gap: 18px;
+        }
+        .category-block {
+            display: grid;
+            gap: 12px;
+        }
+        .category-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid var(--border);
+        }
+        .category-title {
+            font-size: 15px;
+            font-weight: 700;
+        }
+        .category-count {
+            color: var(--muted);
+            font-size: 12px;
+        }
+        .skill-item {
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            padding: 14px;
+            background: #fcfdfb;
+        }
+        .skill-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 12px;
+        }
+        .skill-head h3 {
+            margin: 0 0 6px;
+            font-size: 16px;
+        }
+        .meta {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-bottom: 8px;
+        }
+        .tag {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 12px;
+            background: var(--secondary);
+            color: var(--muted);
+        }
+        .actions {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .ghost-btn {
+            background: transparent;
+            border: 1px solid var(--border);
+            border-radius: 999px;
+            padding: 6px 10px;
+            font-size: 12px;
+            cursor: pointer;
+        }
+        .ghost-btn.danger { color: var(--danger); border-color: #efc5c5; }
+        .field {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            margin-bottom: 14px;
+        }
+        .field label { font-size: 14px; font-weight: 600; }
+        input, textarea, select {
+            width: 100%;
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 12px 14px;
+            font: inherit;
+            background: white;
+        }
+        textarea { min-height: 120px; resize: vertical; }
+        .hint {
+            color: var(--muted);
+            font-size: 13px;
+            line-height: 1.6;
+        }
+        .row {
+            display: grid;
+            grid-template-columns: 1fr 140px 120px;
+            gap: 12px;
+        }
+        .status {
+            margin-top: 10px;
+            color: var(--muted);
+            font-size: 13px;
+        }
+        @media (max-width: 960px) {
+            .layout { grid-template-columns: 1fr; }
+            .row { grid-template-columns: 1fr; }
+            .topbar { flex-direction: column; align-items: flex-start; }
+            .skill-head { flex-direction: column; }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="topbar">
+            <div class="title">
+                <h1>Reviewer Skill 库</h1>
+                <p>把成熟的 reviewer 维度整理成可复用 skill，并支持你持续启用、禁用、增删和迭代出更贴合个人习惯的分析方式。</p>
+            </div>
+            <div style="display:flex; gap:10px;">
+                <a href="/" class="btn btn-secondary" style="text-decoration:none;">返回首页</a>
+                <button class="btn btn-primary" onclick="resetForm()">新建 Skill</button>
+            </div>
+        </div>
+
+        <div class="layout">
+            <div class="card">
+                <h2>Skill 列表</h2>
+                <div id="skills-list" class="skills-grid"></div>
+            </div>
+
+            <div class="card">
+                <h2 id="form-title">新建自定义 Skill</h2>
+                <div class="field">
+                    <label for="skill-name">名称</label>
+                    <input id="skill-name" placeholder="例如：统计显著性检查">
+                </div>
+                <div class="row">
+                    <div class="field">
+                        <label for="skill-category">类别</label>
+                        <select id="skill-category">
+                            <option value="custom">custom</option>
+                            <option value="core">core</option>
+                            <option value="methodology">methodology</option>
+                            <option value="evidence">evidence</option>
+                            <option value="reporting">reporting</option>
+                            <option value="summary">summary</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="skill-priority">优先级</label>
+                        <input id="skill-priority" type="number" placeholder="留空则自动选择">
+                    </div>
+                    <div class="field">
+                        <label for="skill-enabled">启用状态</label>
+                        <select id="skill-enabled">
+                            <option value="true">启用</option>
+                            <option value="false">禁用</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="field">
+                    <label for="skill-description">描述</label>
+                    <input id="skill-description" placeholder="说明这个 skill 重点关注什么">
+                </div>
+                <div class="field">
+                    <label for="skill-instructions">指令</label>
+                    <textarea id="skill-instructions" placeholder="定义这个 skill 在 reviewer 分析中如何工作"></textarea>
+                </div>
+                <div class="hint">
+                    如果你没有设置优先级，系统会按论文内容自动组合合适的 skill。
+                    内置 skill 不能删除，但可以启用、禁用和调整优先级。
+                </div>
+                <div style="display:flex; gap:10px; margin-top:16px;">
+                    <button class="btn btn-primary" onclick="saveSkill()">保存 Skill</button>
+                    <button class="btn btn-secondary" onclick="resetForm()">清空</button>
+                </div>
+                <div id="form-status" class="status"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let skills = [];
+        let editingSkill = null;
+        const categoryOrder = ['core', 'methodology', 'evidence', 'reporting', 'summary', 'custom'];
+        const categoryLabels = {
+            core: '核心判断',
+            methodology: '方法学',
+            evidence: '证据支撑',
+            reporting: '可复现与报告',
+            summary: '综合建议',
+            custom: '自定义'
+        };
+
+        async function loadSkills() {
+            const res = await fetch('/api/reviewer/skills');
+            const data = await res.json();
+            if (!data.success) return;
+            skills = data.skills || [];
+            renderSkills();
+        }
+
+        function renderSkills() {
+            const container = document.getElementById('skills-list');
+            const grouped = skills.reduce((acc, skill) => {
+                const category = skill.category || 'custom';
+                if (!acc[category]) acc[category] = [];
+                acc[category].push(skill);
+                return acc;
+            }, {});
+
+            const sections = categoryOrder
+                .filter(category => grouped[category] && grouped[category].length)
+                .map(category => `
+                    <div class="category-block">
+                        <div class="category-header">
+                            <div class="category-title">${escapeHtml(categoryLabels[category] || category)}</div>
+                            <div class="category-count">${grouped[category].length} 个 skill</div>
+                        </div>
+                        ${grouped[category].map(skill => `
+                            <div class="skill-item">
+                                <div class="skill-head">
+                                    <div>
+                                        <h3>${escapeHtml(skill.name)}</h3>
+                                        <div class="meta">
+                                            <span class="tag">${escapeHtml(skill.category)}</span>
+                                            <span class="tag">${skill.is_builtin ? '内置' : '自定义'}</span>
+                                            <span class="tag">${skill.is_enabled ? '已启用' : '已禁用'}</span>
+                                            <span class="tag">优先级：${skill.priority ?? '自动'}</span>
+                                        </div>
+                                        <div class="hint">${escapeHtml(skill.description || '暂无描述')}</div>
+                                    </div>
+                                    <div class="actions">
+                                        <button class="ghost-btn" onclick="editSkill('${skill.id}')">编辑</button>
+                                        <button class="ghost-btn" onclick="toggleSkill('${skill.id}', ${skill.is_enabled ? 'false' : 'true'})">${skill.is_enabled ? '禁用' : '启用'}</button>
+                                        ${skill.is_builtin ? '' : `<button class="ghost-btn danger" onclick="deleteSkill('${skill.id}')">删除</button>`}
+                                    </div>
+                                </div>
+                            </div>
+                        `).join('')}
+                    </div>
+                `);
+
+            container.innerHTML = sections.join('');
+        }
+
+        function editSkill(id) {
+            const skill = skills.find(s => s.id === id);
+            if (!skill) return;
+            editingSkill = skill;
+            document.getElementById('form-title').textContent = `编辑 Skill：${skill.name}`;
+            document.getElementById('skill-name').value = skill.name || '';
+            document.getElementById('skill-category').value = skill.category || 'custom';
+            document.getElementById('skill-priority').value = skill.priority ?? '';
+            document.getElementById('skill-enabled').value = skill.is_enabled ? 'true' : 'false';
+            document.getElementById('skill-description').value = skill.description || '';
+            document.getElementById('skill-instructions').value = skill.instructions || '';
+            document.getElementById('skill-name').disabled = skill.is_builtin;
+            document.getElementById('skill-category').disabled = skill.is_builtin;
+            document.getElementById('skill-description').disabled = skill.is_builtin;
+            document.getElementById('skill-instructions').disabled = skill.is_builtin;
+        }
+
+        function resetForm() {
+            editingSkill = null;
+            document.getElementById('form-title').textContent = '新建自定义 Skill';
+            document.getElementById('skill-name').value = '';
+            document.getElementById('skill-category').value = 'custom';
+            document.getElementById('skill-priority').value = '';
+            document.getElementById('skill-enabled').value = 'true';
+            document.getElementById('skill-description').value = '';
+            document.getElementById('skill-instructions').value = '';
+            document.getElementById('skill-name').disabled = false;
+            document.getElementById('skill-category').disabled = false;
+            document.getElementById('skill-description').disabled = false;
+            document.getElementById('skill-instructions').disabled = false;
+            document.getElementById('form-status').textContent = '';
+        }
+
+        async function saveSkill() {
+            const payload = {
+                name: document.getElementById('skill-name').value.trim(),
+                category: document.getElementById('skill-category').value,
+                description: document.getElementById('skill-description').value.trim(),
+                instructions: document.getElementById('skill-instructions').value.trim(),
+                priority: document.getElementById('skill-priority').value.trim() === '' ? null : parseInt(document.getElementById('skill-priority').value, 10),
+                is_enabled: document.getElementById('skill-enabled').value === 'true'
+            };
+
+            const url = editingSkill ? `/api/reviewer/skills/${editingSkill.id}` : '/api/reviewer/skills';
+            const method = editingSkill ? 'PUT' : 'POST';
+            const res = await fetch(url, {
+                method,
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+            document.getElementById('form-status').textContent = data.success ? '保存成功' : (data.error || '保存失败');
+            if (data.success) {
+                await loadSkills();
+                if (!editingSkill || !editingSkill.is_builtin) resetForm();
+            }
+        }
+
+        async function toggleSkill(id, enabled) {
+            const res = await fetch(`/api/reviewer/skills/${id}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ is_enabled: enabled === true || enabled === 'true' })
+            });
+            const data = await res.json();
+            if (data.success) {
+                await loadSkills();
+            } else {
+                document.getElementById('form-status').textContent = data.error || '更新失败';
+            }
+        }
+
+        async function deleteSkill(id) {
+            if (!confirm('确认删除这个自定义 Skill 吗？')) return;
+            const res = await fetch(`/api/reviewer/skills/${id}`, { method: 'DELETE' });
+            const data = await res.json();
+            if (data.success) {
+                await loadSkills();
+                if (editingSkill && editingSkill.id === id) resetForm();
+            }
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text || '';
+            return div.innerHTML;
+        }
+
+        loadSkills();
+    </script>
+</body>
+</html>
