@@ -1,7 +1,6 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """
-个性化推送引擎 - 根据用户关键词推送相关文献
-"""
+涓€у寲鎺ㄩ€佸紩鎿?- 鏍规嵁鐢ㄦ埛鍏抽敭璇嶆帹閫佺浉鍏虫枃鐚?"""
 
 import json
 import os
@@ -10,13 +9,12 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Set
 from collections import defaultdict
 
+
+
 class PersonalizedPushEngine:
     """
-    个性化文献推送引擎
-    - 基于用户关键词匹配
-    - 去重（用户已看过的文献）
-    - 优先级排序
-    - 每日限制
+    涓€у寲鏂囩尞鎺ㄩ€佸紩鎿?    - 鍩轰簬鐢ㄦ埛鍏抽敭璇嶅尮閰?    - 鍘婚噸锛堢敤鎴峰凡鐪嬭繃鐨勬枃鐚級
+    - 浼樺厛绾ф帓搴?    - 姣忔棩闄愬埗
     """
     
     def __init__(self, data_dir='data'):
@@ -29,12 +27,12 @@ class PersonalizedPushEngine:
         self.push_history = self._load_json(self.push_history_file)
     
     def _ensure_data_dir(self):
-        """确保数据目录存在"""
+        """纭繚鏁版嵁鐩綍瀛樺湪"""
         if not os.path.exists(self.data_dir):
             os.makedirs(self.data_dir)
     
     def _load_json(self, filepath: str) -> Dict:
-        """加载JSON文件"""
+        """鍔犺浇JSON鏂囦欢"""
         if os.path.exists(filepath):
             try:
                 with open(filepath, 'r', encoding='utf-8') as f:
@@ -44,31 +42,28 @@ class PersonalizedPushEngine:
         return {}
     
     def _save_json(self, filepath: str, data: Dict):
-        """保存JSON文件"""
+        """淇濆瓨JSON鏂囦欢"""
         with open(filepath, 'w', encoding='utf-8') as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
     
     def _calculate_group_match_score(self, paper: Dict, group: Dict) -> Dict:
         """
-        计算文献与单个关键词组的匹配分数
+        璁＄畻鏂囩尞涓庡崟涓叧閿瘝缁勭殑鍖归厤鍒嗘暟
         
         Args:
-            paper: 文献数据
-            group: 关键词组数据，包含 keywords, match_mode 等
-            
+            paper: 鏂囩尞鏁版嵁
+            group: 鍏抽敭璇嶇粍鏁版嵁锛屽寘鍚?keywords, match_mode 绛?
         Returns:
             {
-                'score': float,  # 0-100分
-                'matched_keywords': List[str],  # 匹配到的关键词
-                'match_details': Dict  # 详细匹配信息
+                'score': float,  # 0-100鍒?                'matched_keywords': List[str],  # 鍖归厤鍒扮殑鍏抽敭璇?                'match_details': Dict  # 璇︾粏鍖归厤淇℃伅
             }
         """
-        # 检查 paper 是否为 None
+        # 妫€鏌?paper 鏄惁涓?None
         if paper is None:
             return {'score': 0, 'matched_keywords': [], 'match_details': {}}
         
         group_keywords = group.get('keywords', [])
-        match_mode = group.get('match_mode', 'any')  # 'any' 或 'all'
+        match_mode = group.get('match_mode', 'any')  # 'any' 鎴?'all'
         min_match_score = group.get('min_match_score', 0.3)
         
         if not group_keywords:
@@ -87,28 +82,28 @@ class PersonalizedPushEngine:
             
             keyword_score = 0
             for variant in kw_variants:
-                # 使用单词边界匹配，避免短关键词误匹配
+                # 浣跨敤鍗曡瘝杈圭晫鍖归厤锛岄伩鍏嶇煭鍏抽敭璇嶈鍖归厤
                 if len(variant) <= 3:
-                    # 短关键词使用单词边界
+                    # 鐭叧閿瘝浣跨敤鍗曡瘝杈圭晫
                     pattern = r'\b' + re.escape(variant) + r'\b'
                     if re.search(pattern, title):
                         keyword_score += 5
                         break
                 else:
-                    # 长关键词可以宽松匹配
+                    # 闀垮叧閿瘝鍙互瀹芥澗鍖归厤
                     if variant in title:
                         keyword_score += 5
                         break
             
             for variant in kw_variants:
                 if len(variant) <= 3:
-                    # 短关键词使用单词边界
+                    # 鐭叧閿瘝浣跨敤鍗曡瘝杈圭晫
                     pattern = r'\b' + re.escape(variant) + r'\b'
                     if re.search(pattern, abstract):
                         keyword_score += 2
                         break
                 else:
-                    # 长关键词可以宽松匹配
+                    # 闀垮叧閿瘝鍙互瀹芥澗鍖归厤
                     if variant in abstract:
                         keyword_score += 2
                         break
@@ -117,20 +112,18 @@ class PersonalizedPushEngine:
                 matched_keywords.append(keyword)
                 total_keyword_score += keyword_score
         
-        # 检查匹配模式
         if match_mode == 'all':
-            # 必须匹配所有关键词
+            # 蹇呴』鍖归厤鎵€鏈夊叧閿瘝
             if len(matched_keywords) < len(group_keywords):
                 return {'score': 0, 'matched_keywords': [], 'match_details': {}}
         
-        # 如果没有匹配任何关键词，返回0分
         if not matched_keywords:
             return {'score': 0, 'matched_keywords': [], 'match_details': {}}
         
-        # 计算关键词匹配分数 (0-70分)
+        # 璁＄畻鍏抽敭璇嶅尮閰嶅垎鏁?(0-70鍒?
         keyword_score = min(70, total_keyword_score * 7)
         
-        # 2. 发表时间（0-10分）
+        # 2. 鍙戣〃鏃堕棿锛?-10鍒嗭級
         time_score = 0
         try:
             pub_date = paper.get('publication_date')
@@ -152,7 +145,7 @@ class PersonalizedPushEngine:
         except:
             pass
         
-        # 3. 影响因子（0-10分）
+        # 3. 褰卞搷鍥犲瓙锛?-10鍒嗭級
         if_score = 0
         impact_factor = paper.get('impact_factor')
         if impact_factor:
@@ -167,7 +160,7 @@ class PersonalizedPushEngine:
             else:
                 if_score = 2
         
-        # 4. 文献类型（0-10分）- Research优先
+        # 4. 鏂囩尞绫诲瀷锛?-10鍒嗭級- Research浼樺厛
         type_score = 5
         paper_type = paper.get('paper_type', 'research')
         if paper_type == 'research':
@@ -187,15 +180,13 @@ class PersonalizedPushEngine:
                 'type_score': type_score
             }
         }
-    
+
     def _calculate_paper_score(self, paper: Dict, user_keywords: List[str]) -> float:
         """
-        计算文献与用户的匹配分数（兼容旧版，使用用户所有关键词作为一个组）
-        """
+        璁＄畻鏂囩尞涓庣敤鎴风殑鍖归厤鍒嗘暟锛堝吋瀹规棫鐗堬紝浣跨敤鐢ㄦ埛鎵€鏈夊叧閿瘝浣滀负涓€涓粍锛?        """
         if not paper:
             return 0.0
         
-        # 创建临时组
         temp_group = {
             'keywords': user_keywords,
             'match_mode': 'any',
@@ -205,30 +196,30 @@ class PersonalizedPushEngine:
         result = self._calculate_group_match_score(paper, temp_group)
         return result['score']
     
-    def get_personalized_papers_for_group(self, user_id: str, group: Dict,
-                                         available_papers: List[Dict],
-                                         limit: int = 20,
-                                         exclude_seen: bool = True) -> List[Dict]:
+    def get_personalized_papers_for_group(
+        self,
+        user_id: str,
+        group: Dict,
+        available_papers: List[Dict],
+        limit: Optional[int] = 20,
+        exclude_seen: bool = True,
+    ) -> List[Dict]:
         """
-        获取特定关键词组的个性化文献
+        鑾峰彇鐗瑰畾鍏抽敭璇嶇粍鐨勪釜鎬у寲鏂囩尞
         
         Args:
-            user_id: 用户ID
-            group: 关键词组数据
-            available_papers: 可用的文献列表
-            limit: 返回数量限制
-            exclude_seen: 是否排除已看过的文献
+            user_id: 鐢ㄦ埛ID
+            group: 鍏抽敭璇嶇粍鏁版嵁
+            available_papers: 鍙敤鐨勬枃鐚垪琛?            limit: 杩斿洖鏁伴噺闄愬埗
+            exclude_seen: 鏄惁鎺掗櫎宸茬湅杩囩殑鏂囩尞
         
         Returns:
-            按优先级排序的文献列表，包含组匹配信息
-        """
-        # 获取组数据
+            鎸変紭鍏堢骇鎺掑簭鐨勬枃鐚垪琛紝鍖呭惈缁勫尮閰嶄俊鎭?        """
         group_id = group.get('id')
         
-        # 获取已看过的文献（从组独立数据中）
         seen_papers = set()
         if exclude_seen and group_id:
-            # 从组数据文件读取
+            # 浠庣粍鏁版嵁鏂囦欢璇诲彇
             group_data_file = os.path.join(self.data_dir, 'group_data', f"{user_id}_{group_id}.json")
             if os.path.exists(group_data_file):
                 try:
@@ -238,34 +229,30 @@ class PersonalizedPushEngine:
                 except:
                     pass
         
-        # 评分和筛选
         scored_papers = []
         for paper in available_papers:
-            # 跳过无效的文献数据
             if not paper:
                 continue
             
             paper_hash = paper.get('hash') or self._get_paper_hash(paper)
             
-            # 跳过已看过的
+            # 璺宠繃宸茬湅杩囩殑
             if paper_hash in seen_papers:
                 continue
             
-            # 计算与该组的匹配分数
+            # 璁＄畻涓庤缁勭殑鍖归厤鍒嗘暟
             match_result = self._calculate_group_match_score(paper, group)
             score = match_result['score']
             
-            # 只要有任何关键词匹配就显示（分数>0）
             if score >= 1:
                 paper_copy = paper.copy()
                 paper_copy['personalized_score'] = score
                 paper_copy['hash'] = paper_hash
                 
-                # 添加组匹配信息
                 paper_copy['matched_group'] = {
                     'id': group.get('id'),
                     'name': group.get('name'),
-                    'icon': group.get('icon', '🔬'),
+                    'icon': group.get('icon', '馃敩'),
                     'color': group.get('color', '#5a9a8f'),
                     'match_score': score,
                     'matched_keywords': match_result['matched_keywords'],
@@ -274,10 +261,11 @@ class PersonalizedPushEngine:
                 
                 scored_papers.append(paper_copy)
         
-        # 按分数排序
         scored_papers.sort(key=lambda x: x['personalized_score'], reverse=True)
         
-        # 限制数量
+        # 闄愬埗鏁伴噺锛汵one 琛ㄧず杩斿洖鍏ㄩ儴鍖归厤缁撴灉锛屼緵鍓嶇鍒嗛〉鎺ュ彛璁＄畻鐪熷疄鎬绘暟
+        if limit is None:
+            return scored_papers
         return scored_papers[:limit]
     
     def get_personalized_papers(self, user_id: str, user_keywords: List[str], 
@@ -285,54 +273,48 @@ class PersonalizedPushEngine:
                                limit: int = 20,
                                exclude_seen: bool = True) -> List[Dict]:
         """
-        获取个性化推送的文献
+        鑾峰彇涓€у寲鎺ㄩ€佺殑鏂囩尞
         
         Args:
-            user_id: 用户ID
-            user_keywords: 用户的关键词
-            available_papers: 可用的文献列表
-            limit: 返回数量限制
-            exclude_seen: 是否排除已看过的文献
+            user_id: 鐢ㄦ埛ID
+            user_keywords: 鐢ㄦ埛鐨勫叧閿瘝
+            available_papers: 鍙敤鐨勬枃鐚垪琛?            limit: 杩斿洖鏁伴噺闄愬埗
+            exclude_seen: 鏄惁鎺掗櫎宸茬湅杩囩殑鏂囩尞
         
         Returns:
-            按优先级排序的文献列表
-        """
-        # 获取用户已看过的文献
+            鎸変紭鍏堢骇鎺掑簭鐨勬枃鐚垪琛?        """
+        # 鑾峰彇鐢ㄦ埛宸茬湅杩囩殑鏂囩尞
         seen_papers = set()
         if exclude_seen and user_id in self.user_papers:
             seen_papers = set(self.user_papers[user_id].get('seen_papers', []))
         
-        # 评分和筛选
         scored_papers = []
         for paper in available_papers:
-            # 跳过无效的文献数据
             if not paper:
                 continue
             
             paper_hash = paper.get('hash') or self._get_paper_hash(paper)
             
-            # 跳过已看过的
+            # 璺宠繃宸茬湅杩囩殑
             if paper_hash in seen_papers:
                 continue
             
-            # 计算分数
+            # 璁＄畻鍒嗘暟
             score = self._calculate_paper_score(paper, user_keywords)
             
-            # 只要有任何关键词匹配就显示（分数>0）
             if score >= 1:
                 paper_copy = paper.copy()
                 paper_copy['personalized_score'] = score
                 paper_copy['hash'] = paper_hash
                 scored_papers.append(paper_copy)
         
-        # 按分数排序
         scored_papers.sort(key=lambda x: x['personalized_score'], reverse=True)
         
-        # 限制数量
+        # 闄愬埗鏁伴噺
         return scored_papers[:limit]
     
     def _get_paper_hash(self, paper: Dict) -> str:
-        """生成文献哈希"""
+        """鐢熸垚鏂囩尞鍝堝笇"""
         import hashlib
         doi = paper.get('doi', '')
         pmid = paper.get('pmid', '')
@@ -347,11 +329,11 @@ class PersonalizedPushEngine:
     
     def mark_papers_as_seen(self, user_id: str, paper_hashes: List[str]):
         """
-        标记文献为已看过
+        鏍囪鏂囩尞涓哄凡鐪嬭繃
         
         Args:
-            user_id: 用户ID
-            paper_hashes: 文献哈希列表
+            user_id: 鐢ㄦ埛ID
+            paper_hashes: 鏂囩尞鍝堝笇鍒楄〃
         """
         if user_id not in self.user_papers:
             self.user_papers[user_id] = {
@@ -360,7 +342,7 @@ class PersonalizedPushEngine:
                 'interactions': []
             }
         
-        # 添加新的已看文献
+        # 娣诲姞鏂扮殑宸茬湅鏂囩尞
         for paper_hash in paper_hashes:
             if paper_hash not in self.user_papers[user_id]['seen_papers']:
                 self.user_papers[user_id]['seen_papers'].append(paper_hash)
@@ -369,11 +351,11 @@ class PersonalizedPushEngine:
     
     def save_paper_for_user(self, user_id: str, paper_hash: str):
         """
-        用户收藏文献
+        鐢ㄦ埛鏀惰棌鏂囩尞
         
         Args:
-            user_id: 用户ID
-            paper_hash: 文献哈希
+            user_id: 鐢ㄦ埛ID
+            paper_hash: 鏂囩尞鍝堝笇
         """
         if user_id not in self.user_papers:
             self.user_papers[user_id] = {
@@ -387,7 +369,7 @@ class PersonalizedPushEngine:
             self._save_json(self.user_papers_file, self.user_papers)
     
     def unsave_paper_for_user(self, user_id: str, paper_hash: str):
-        """取消收藏"""
+        """鍙栨秷鏀惰棌"""
         if user_id in self.user_papers:
             if paper_hash in self.user_papers[user_id]['saved_papers']:
                 self.user_papers[user_id]['saved_papers'].remove(paper_hash)
@@ -396,14 +378,12 @@ class PersonalizedPushEngine:
     def record_interaction(self, user_id: str, paper_hash: str, 
                           interaction_type: str, metadata: Dict = None):
         """
-        记录用户交互
+        璁板綍鐢ㄦ埛浜や簰
         
         Args:
-            user_id: 用户ID
-            paper_hash: 文献哈希
-            interaction_type: 交互类型（view, click, save, share）
-            metadata: 额外元数据
-        """
+            user_id: 鐢ㄦ埛ID
+            paper_hash: 鏂囩尞鍝堝笇
+            interaction_type: 浜や簰绫诲瀷锛坴iew, click, save, share锛?            metadata: 棰濆鍏冩暟鎹?        """
         if user_id not in self.user_papers:
             self.user_papers[user_id] = {
                 'seen_papers': [],
@@ -420,7 +400,7 @@ class PersonalizedPushEngine:
         
         self.user_papers[user_id]['interactions'].append(interaction)
         
-        # 限制交互记录数量（保留最近1000条）
+        # 闄愬埗浜や簰璁板綍鏁伴噺锛堜繚鐣欐渶杩?000鏉★級
         interactions = self.user_papers[user_id]['interactions']
         if len(interactions) > 1000:
             self.user_papers[user_id]['interactions'] = interactions[-1000:]
@@ -431,30 +411,25 @@ class PersonalizedPushEngine:
                      all_papers: List[Dict], page: int = 1, 
                      per_page: int = 10) -> Dict:
         """
-        获取用户的个性化文献流
-        
+        鑾峰彇鐢ㄦ埛鐨勪釜鎬у寲鏂囩尞娴?
         Args:
-            user_id: 用户ID
-            user_keywords: 用户关键词
-            all_papers: 所有可用文献
-            page: 页码
-            per_page: 每页数量
+            user_id: 鐢ㄦ埛ID
+            user_keywords: 鐢ㄦ埛鍏抽敭璇?            all_papers: 鎵€鏈夊彲鐢ㄦ枃鐚?            page: 椤电爜
+            per_page: 姣忛〉鏁伴噺
         
         Returns:
-            包含文献列表和分页信息的字典
+            鍖呭惈鏂囩尞鍒楄〃鍜屽垎椤典俊鎭殑瀛楀吀
         """
-        # 获取个性化排序的文献
         personalized = self.get_personalized_papers(
             user_id, user_keywords, all_papers, 
             limit=page * per_page
         )
         
-        # 分页
+        # 鍒嗛〉
         start_idx = (page - 1) * per_page
         end_idx = start_idx + per_page
         page_papers = personalized[start_idx:end_idx]
         
-        # 获取用户收藏的文献
         saved_papers = []
         if user_id in self.user_papers:
             saved_hashes = set(self.user_papers[user_id].get('saved_papers', []))
@@ -473,7 +448,7 @@ class PersonalizedPushEngine:
         }
     
     def get_user_stats(self, user_id: str) -> Dict:
-        """获取用户的阅读统计"""
+        """Get user reading statistics."""
         if user_id not in self.user_papers:
             return {
                 'total_seen': 0,
@@ -486,8 +461,7 @@ class PersonalizedPushEngine:
         user_data = self.user_papers[user_id]
         interactions = user_data.get('interactions', [])
         
-        # 计算最近7天和30天的交互数
-        now = datetime.now()
+        # 璁＄畻鏈€杩?澶╁拰30澶╃殑浜や簰鏁?        now = datetime.now()
         interactions_7d = 0
         interactions_30d = 0
         
@@ -511,9 +485,8 @@ class PersonalizedPushEngine:
         }
     
     def _extract_favorite_keywords(self, interactions: List[Dict]) -> List[str]:
-        """从交互中提取用户最感兴趣的关键词"""
-        # 简化的实现：基于交互频率
-        # 实际应用中可以使用更复杂的NLP分析
+        """Extract favorite keywords from user interactions."""
+        # 绠€鍖栫殑瀹炵幇锛氬熀浜庝氦浜掗鐜?        # 瀹為檯搴旂敤涓彲浠ヤ娇鐢ㄦ洿澶嶆潅鐨凬LP鍒嗘瀽
         keyword_count = defaultdict(int)
         
         for interaction in interactions:
@@ -522,18 +495,12 @@ class PersonalizedPushEngine:
             for kw in keywords:
                 keyword_count[kw.lower()] += 1
         
-        # 返回前5个关键词
+        # 杩斿洖鍓?涓叧閿瘝
         sorted_keywords = sorted(keyword_count.items(), key=lambda x: x[1], reverse=True)
         return [kw for kw, count in sorted_keywords[:5]]
     
     def get_push_history(self, user_id: str = None, days: int = 7) -> List[Dict]:
-        """
-        获取推送历史
-        
-        Args:
-            user_id: 特定用户（None表示所有用户）
-            days: 最近多少天
-        """
+        """Get recent push history."""
         cutoff = (datetime.now() - timedelta(days=days)).isoformat()
         
         history = []
@@ -547,14 +514,7 @@ class PersonalizedPushEngine:
     
     def record_push(self, user_id: str, paper_hashes: List[str], 
                    push_type: str = 'daily'):
-        """
-        记录一次推送
-        
-        Args:
-            user_id: 用户ID
-            paper_hashes: 推送的文献哈希列表
-            push_type: 推送类型（daily, weekly, instant）
-        """
+        """Record one push event."""
         push_id = f"{user_id}_{datetime.now().strftime('%Y%m%d%H%M%S')}"
         
         self.push_history[push_id] = {
@@ -569,15 +529,9 @@ class PersonalizedPushEngine:
         self._save_json(self.push_history_file, self.push_history)
     
     def cleanup_old_data(self, days: int = 90):
-        """
-        清理旧数据
-        
-        Args:
-            days: 清理超过多少天的数据
-        """
+        """Clean old local push and interaction data."""
         cutoff = (datetime.now() - timedelta(days=days)).isoformat()
         
-        # 清理推送历史
         pushes_to_remove = []
         for push_id, push_data in self.push_history.items():
             if push_data['timestamp'] < cutoff:
@@ -586,7 +540,7 @@ class PersonalizedPushEngine:
         for push_id in pushes_to_remove:
             del self.push_history[push_id]
         
-        # 清理用户交互记录
+        # 娓呯悊鐢ㄦ埛浜や簰璁板綍
         for user_id, user_data in self.user_papers.items():
             interactions = user_data.get('interactions', [])
             filtered_interactions = [
@@ -604,33 +558,22 @@ class PersonalizedPushEngine:
 
 
 class PushScheduler:
-    """
-    推送调度器
-    管理定时推送任务
-    """
+    """Manage scheduled push tasks."""
     
     def __init__(self, push_engine: PersonalizedPushEngine):
         self.push_engine = push_engine
     
     def schedule_daily_push(self, user_manager, paper_cache, 
                            send_callback=None):
-        """
-        执行每日推送
-        
-        Args:
-            user_manager: 用户管理器实例
-            paper_cache: 文献缓存实例
-            send_callback: 发送推送的回调函数
-        """
+        """Run daily push jobs."""
         users = user_manager.get_all_users()
         push_results = []
         
         for user_id, user_info in users.items():
-            # 检查用户是否启用推送
             if not user_info.get('is_active', True):
                 continue
             
-            # 获取用户完整信息
+            # 鑾峰彇鐢ㄦ埛瀹屾暣淇℃伅
             user_full = user_manager.users.get(user_id)
             if not user_full:
                 continue
@@ -639,29 +582,24 @@ class PushScheduler:
             if not preferences.get('email_notifications', True):
                 continue
             
-            # 获取用户关键词
             keywords = user_full.get('keywords', [])
             if not keywords:
                 continue
             
-            # 从缓存获取匹配的关键词文献
             from smart_cache import SmartCache
             cache = SmartCache()
             paper_hashes = cache.find_papers_by_keywords(keywords)
             papers = cache.batch_get_papers(paper_hashes)
             
-            # 获取个性化推送列表
             daily_limit = preferences.get('daily_limit', 20)
             personalized = self.push_engine.get_personalized_papers(
                 user_id, keywords, papers, limit=daily_limit
             )
             
             if personalized:
-                # 记录推送
                 paper_hashes = [p['hash'] for p in personalized]
                 self.push_engine.record_push(user_id, paper_hashes, 'daily')
                 
-                # 调用发送回调
                 if send_callback:
                     send_callback(user_id, user_info, personalized)
                 

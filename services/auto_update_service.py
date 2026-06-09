@@ -216,6 +216,7 @@ class AutoUpdateService:
                     'from_cache': result.get('from_cache', 0),
                     'new_analysis': result.get('new_analysis', 0),
                     'cached_analysis': result.get('cached_analysis', 0),
+                    'source_results': result.get('source_results', {}),
                     'success': True,
                     'updated_at': now.isoformat()
                 }

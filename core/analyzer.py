@@ -9,6 +9,7 @@
 import os
 import json
 import time
+import re
 from typing import Dict, Optional, List
 from urllib.parse import urlparse
 import requests
@@ -17,21 +18,21 @@ API_PROVIDERS = {
     # 国外主流
     'deepseek': {
         'name': 'DeepSeek',
-        'default_model': 'deepseek-chat',
+        'default_model': 'deepseek-v4-flash',
         'default_base_url': 'https://api.deepseek.com',
         'endpoint': '/v1/chat/completions',
         'auth_type': 'bearer'
     },
     'openai': {
         'name': 'OpenAI',
-        'default_model': 'gpt-3.5-turbo',
+        'default_model': 'gpt-5.2-chat-latest',
         'default_base_url': 'https://api.openai.com',
         'endpoint': '/v1/chat/completions',
         'auth_type': 'bearer'
     },
     'anthropic': {
         'name': 'Anthropic Claude',
-        'default_model': 'claude-3-haiku-20240307',
+        'default_model': 'claude-sonnet-4-20250514',
         'default_base_url': 'https://api.anthropic.com',
         'endpoint': '/v1/messages',
         'auth_type': 'anthropic',
@@ -39,7 +40,7 @@ API_PROVIDERS = {
     },
     'google': {
         'name': 'Google Gemini',
-        'default_model': 'gemini-1.5-flash',
+        'default_model': 'gemini-2.5-flash',
         'default_base_url': 'https://generativelanguage.googleapis.com',
         'endpoint': '/v1beta/models',
         'auth_type': 'google',
@@ -48,68 +49,186 @@ API_PROVIDERS = {
     # 国内主流
     'zhipu': {
         'name': '智谱AI (GLM)',
-        'default_model': 'glm-4',
+        'default_model': 'glm-4.5-air',
         'default_base_url': 'https://open.bigmodel.cn',
         'endpoint': '/api/paas/v4/chat/completions',
         'auth_type': 'bearer'
     },
     'kimi': {
         'name': 'Kimi (月之暗面)',
-        'default_model': 'moonshot-v1-8k',
+        'default_model': 'kimi-k2.5',
         'default_base_url': 'https://api.moonshot.cn',
         'endpoint': '/v1/chat/completions',
         'auth_type': 'bearer'
     },
     'doubao': {
         'name': '豆包 (字节跳动)',
-        'default_model': 'doubao-lite-4k',
+        'default_model': 'doubao-1-5-pro-32k-250115',
         'default_base_url': 'https://ark.cn-beijing.volces.com',
         'endpoint': '/api/v3/chat/completions',
         'auth_type': 'bearer'
     },
     'qwen': {
         'name': '千问 (阿里云)',
-        'default_model': 'qwen-turbo',
+        'default_model': 'qwen3.7-plus',
         'default_base_url': 'https://dashscope.aliyuncs.com',
         'endpoint': '/api/v1/services/aigc/text-generation/generation',
         'auth_type': 'dashscope'
     },
     'minimax': {
         'name': 'MiniMax',
-        'default_model': 'abab6.5s-chat',
+        'default_model': 'abab7-chat-preview',
         'default_base_url': 'https://api.minimax.chat',
         'endpoint': '/v1/text/chatcompletion_v2',
         'auth_type': 'bearer'
     },
     'tongyi': {
         'name': '通义千问 (阿里)',
-        'default_model': 'qwen-turbo',
+        'default_model': 'qwen3.7-plus',
         'default_base_url': 'https://dashscope.aliyuncs.com',
         'endpoint': '/api/v1/services/aigc/text-generation/generation',
         'auth_type': 'dashscope'
     },
     'spark': {
         'name': '讯飞星火',
-        'default_model': 'Spark4.0 Ultra',
-        'default_base_url': 'https://spark-api.xf-yun.com',
+        'default_model': '4.0Ultra',
+        'default_base_url': 'https://spark-api-open.xf-yun.com',
         'endpoint': '/v4.0/chat',
         'auth_type': 'xfyun'
     },
     'wenxin': {
         'name': '文心一言 (百度)',
-        'default_model': 'ernie-4.0-8k',
+        'default_model': 'ernie-5.0',
         'default_base_url': 'https://qianfan.baidubce.com',
         'endpoint': '/v2/chat/completions',
         'auth_type': 'bce'
     },
     'hunyuan': {
         'name': '腾讯混元',
-        'default_model': 'hunyuan',
+        'default_model': 'hunyuan-lite',
         'default_base_url': 'https://hunyuan.tencentcloudapi.com',
         'endpoint': '/v1/assistant/chatcompletion',
         'auth_type': 'tc'
     }
 }
+
+
+def classify_reviewer_generation_issue(error: Exception) -> Dict[str, str]:
+    message = str(error or "").strip()
+    lowered = message.lower()
+
+    if isinstance(error, requests.exceptions.ReadTimeout) or "read timed out" in lowered:
+        return {
+            "error_type": "timeout",
+            "user_message": "当前 AI 供应商响应超时，请稍后重试或切换 API 供应商。",
+        }
+
+    if isinstance(error, requests.exceptions.ConnectTimeout) or "connect timed out" in lowered:
+        return {
+            "error_type": "timeout",
+            "user_message": "当前 AI 供应商连接超时，请稍后重试或检查网络。",
+        }
+
+    if isinstance(error, requests.exceptions.ConnectionError):
+        return {
+            "error_type": "connection_error",
+            "user_message": "当前 AI 供应商连接失败，请检查网络或 API 配置后重试。",
+        }
+
+    return {
+        "error_type": "generation_error",
+        "user_message": "当前 AI 供应商响应异常，建议重试此项分析。",
+    }
+
+
+def looks_like_structured_reviewer_output(content: str) -> bool:
+    text = (content or "").strip()
+    if len(text) < 24:
+        return False
+
+    incomplete_suffixes = (
+        "：", ":", "（", "(", "-", "1.", "2.", "3.", "一、", "二、", "三、",
+        "首次", "首先", "其次", "最后", "例如", "包括", "如下",
+    )
+    if text.endswith(incomplete_suffixes):
+        return False
+
+    required_markers = ["评价", "依据"]
+    if sum(1 for marker in required_markers if marker in text) < 2:
+        return False
+
+    structure_markers = [
+        "评估", "依据", "风险", "建议", "优点", "问题", "亮点", "不足",
+        "1.", "2.", "一、", "二、", "1）", "2）", "-", "•",
+    ]
+    return any(marker in text for marker in structure_markers)
+
+
+def is_likely_incomplete_reviewer_output(content: str) -> bool:
+    text = (content or "").strip()
+    if not text:
+        return True
+
+    incomplete_suffixes = (
+        "：", ":", "（", "(", "-", "1.", "2.", "3.", "一、", "二、", "三、",
+        "首次", "首先", "其次", "最后", "例如", "包括", "如下",
+    )
+    if text.endswith(incomplete_suffixes):
+        return True
+
+    if "评价" in text and "依据" in text and "建议" not in text:
+        return True
+
+    return False
+
+
+def build_reviewer_recovery_requirements(skill: Dict) -> str:
+    skill_name = skill.get("name", "当前 skill")
+    common_rules = [
+        "必须完整输出三段：评价、依据、建议。",
+        "整体保持紧凑，优先缩短，不要截断。",
+        "依据最多 2 点，每点只写 1 句话。",
+        "不要以“首次”“例如”“包括”等未完成表达结尾。",
+    ]
+
+    if skill.get("id") == "builtin_novelty_contribution":
+        common_rules.insert(0, "总长度控制在 220 字以内。")
+    elif skill.get("category") == "summary":
+        common_rules.insert(0, "总长度控制在 260 字以内。")
+    else:
+        common_rules.insert(0, "总长度控制在 260 字以内。")
+
+    rules_text = "\n".join(f"{idx}. {rule}" for idx, rule in enumerate(common_rules, start=1))
+    return f"""刚才的 {skill_name} 输出疑似不完整、过长或未按结构化要求收束。请重新输出，并严格遵守以下要求：
+{rules_text}"""
+
+
+def get_system_api_config() -> Dict[str, object]:
+    """Read the system/default API config from the project environment."""
+    provider = (os.getenv('API_PROVIDER') or 'deepseek').strip() or 'deepseek'
+    provider_config = API_PROVIDERS.get(provider, API_PROVIDERS['deepseek'])
+
+    api_key = (os.getenv('DEEPSEEK_API_KEY') or os.getenv('API_KEY') or '').strip()
+    base_url = (
+        os.getenv('DEEPSEEK_BASE_URL')
+        or os.getenv('API_BASE_URL')
+        or provider_config.get('default_base_url')
+        or 'https://api.deepseek.com'
+    )
+    model = (
+        os.getenv('MODEL')
+        or provider_config.get('default_model')
+        or API_PROVIDERS['deepseek']['default_model']
+    )
+
+    return {
+        'provider': provider,
+        'api_key': api_key,
+        'base_url': base_url,
+        'model': model,
+        'has_api_key': bool(api_key),
+    }
+
 
 class OptimizedAnalyzer:
     """
@@ -120,7 +239,7 @@ class OptimizedAnalyzer:
     def __init__(self, api_key: Optional[str] = None, 
                  base_url: Optional[str] = None,
                  cache=None,
-                 provider: str = 'deepseek',
+                 provider: Optional[str] = None,
                  model: str = None,
                  user_api_config: Optional[Dict] = None,
                  api_mode: Optional[str] = None):
@@ -138,14 +257,16 @@ class OptimizedAnalyzer:
         # 如果用户有自定义配置，优先使用
         if user_api_config:
             self.provider = user_api_config.get('provider', 'deepseek')
-            self.api_key = user_api_config.get('api_key') or api_key or os.getenv('DEEPSEEK_API_KEY')
-            self.base_url = user_api_config.get('base_url') or base_url or os.getenv('DEEPSEEK_BASE_URL', 'https://api.deepseek.com')
-            self.model = user_api_config.get('model') or model or 'deepseek-chat'
+            system_api_config = get_system_api_config()
+            self.api_key = user_api_config.get('api_key') or api_key or system_api_config['api_key']
+            self.base_url = user_api_config.get('base_url') or base_url or system_api_config['base_url']
+            self.model = user_api_config.get('model') or model or system_api_config['model']
         else:
-            self.provider = provider
-            self.api_key = api_key or os.getenv('DEEPSEEK_API_KEY')
-            self.base_url = base_url or os.getenv('DEEPSEEK_BASE_URL', 'https://api.deepseek.com')
-            self.model = model or 'deepseek-chat'
+            system_api_config = get_system_api_config()
+            self.provider = provider or system_api_config['provider']
+            self.api_key = api_key or system_api_config['api_key']
+            self.base_url = base_url or system_api_config['base_url']
+            self.model = model or system_api_config['model']
         self.api_mode = api_mode or ('custom' if user_api_config else 'default')
         
         # 获取供应商配置
@@ -329,6 +450,139 @@ class OptimizedAnalyzer:
             summary = f"综合审稿建议生成失败: {str(e)}"
 
         return {"sections": sections, "summary": summary}
+
+    def review_paper_with_single_skill(
+        self,
+        title: str,
+        abstract: str,
+        skill: Dict,
+        analysis_context: Optional[Dict[str, str]] = None,
+        max_retries: int = 1,
+    ) -> Dict[str, str]:
+        """Generate one reviewer section for one paper-skill pair."""
+        if not self.api_key:
+            return {
+                "skill_id": skill["id"],
+                "name": skill["name"],
+                "category": skill["category"],
+                "content": "未配置 API Key，请先在设置中配置后再使用 Reviewer 视角分析。",
+                "status": "error",
+                "error_type": "missing_api_key",
+                "user_hint": "当前 AI 供应商未配置 API Key。",
+            }
+
+        prompt_context = dict(analysis_context or {})
+        structured_paper = prompt_context.get("structured_paper") or {}
+        if structured_paper:
+            shared_parse = "\n".join(
+                [
+                    "Shared structured paper parse:",
+                    f"- problem: {structured_paper.get('problem', '')}",
+                    f"- method: {structured_paper.get('method', '')}",
+                    f"- data: {structured_paper.get('data', '')}",
+                    f"- results: {structured_paper.get('results', '')}",
+                    f"- limitations: {structured_paper.get('limitations', '')}",
+                ]
+            )
+            existing_findings = prompt_context.get("main_findings", "")
+            prompt_context["main_findings"] = f"{shared_parse}\n\n{existing_findings}".strip()
+
+        prompt = self._build_reviewer_skill_prompt(
+            title=title,
+            abstract=abstract,
+            skill=skill,
+            analysis_context=prompt_context,
+        )
+        try:
+            content = self._generate_text(
+                prompt=prompt,
+                system_prompt="You are a rigorous academic reviewer. Answer in concise Chinese with evidence-aware judgment.",
+                max_tokens=700,
+                temperature=0.2,
+                max_retries=max_retries,
+            )
+            content = (content or "").strip()
+
+            if is_likely_incomplete_reviewer_output(content) or not looks_like_structured_reviewer_output(content):
+                recovery_prompt = f"""{prompt}
+
+{build_reviewer_recovery_requirements(skill)}"""
+                try:
+                    recovered_content = self._generate_text(
+                        prompt=recovery_prompt,
+                        system_prompt="You are a rigorous academic reviewer. Output compact, complete, and well-structured Chinese review text.",
+                        max_tokens=420,
+                        temperature=0.1,
+                        max_retries=1,
+                    ).strip()
+                    if recovered_content:
+                        content = recovered_content
+                except Exception as recovery_error:
+                    print(f"[Reviewer Recovery] failed skill={skill.get('id')} error={recovery_error}")
+
+            if not content:
+                return {
+                    "skill_id": skill["id"],
+                    "name": skill["name"],
+                    "category": skill["category"],
+                    "content": "当前未获得有效输出。",
+                    "status": "warning",
+                    "error_type": "empty_output",
+                    "user_hint": "当前 AI 供应商未返回有效内容，请重试此项分析。",
+                }
+
+            if not looks_like_structured_reviewer_output(content) or is_likely_incomplete_reviewer_output(content):
+                return {
+                    "skill_id": skill["id"],
+                    "name": skill["name"],
+                    "category": skill["category"],
+                    "content": content,
+                    "status": "warning",
+                    "error_type": "unstructured_output",
+                    "user_hint": "当前结果未按结构化方式输出，建议重试此项分析。",
+                }
+
+            return {
+                "skill_id": skill["id"],
+                "name": skill["name"],
+                "category": skill["category"],
+                "content": content,
+                "status": "ok",
+            }
+        except Exception as e:
+            classified = classify_reviewer_generation_issue(e)
+            return {
+                "skill_id": skill["id"],
+                "name": skill["name"],
+                "category": skill["category"],
+                "content": classified["user_message"],
+                "status": "error",
+                "error_type": classified["error_type"],
+                "raw_error": str(e),
+                "user_hint": "当前 AI 供应商响应超时",
+            }
+
+    def summarize_reviewer_sections(
+        self,
+        title: str,
+        abstract: str,
+        sections: List[Dict[str, str]],
+    ) -> str:
+        """Generate the group summary from existing reviewer sections."""
+        synthesis_prompt = self._build_reviewer_summary_prompt(
+            title=title,
+            abstract=abstract,
+            sections=sections,
+        )
+        try:
+            return self._generate_text(
+                prompt=synthesis_prompt,
+                system_prompt="You are a senior academic reviewer producing a structured meta-review in Chinese.",
+                max_tokens=900,
+                temperature=0.2,
+            ).strip()
+        except Exception as e:
+            return f"综合审稿建议生成失败: {str(e)}"
 
     def select_reviewer_skills(
         self,
@@ -1041,6 +1295,14 @@ class OptimizedAnalyzer:
         skill: Dict,
         analysis_context: Dict[str, str],
     ) -> str:
+        extra_constraints = ""
+        if skill.get("id") == "builtin_novelty_contribution":
+            extra_constraints = """
+5. 对“创新性与贡献”这一项，必须严格控制篇幅，整段不超过 280 字。
+6. “依据”最多列 2 点，每点 1 句话。
+7. 禁止写到一半停在“首次”“例如”“包括”等未完成表达。
+8. 如果无法完整输出三段，请优先缩短内容，不要截断。"""
+
         return f"""请扮演科研论文审稿人，基于以下论文信息执行指定的 reviewer skill。
 
 论文标题:
@@ -1072,7 +1334,7 @@ Skill 指令:
 评价：
 依据：
 建议：
-4. 如果摘要信息不足，请明确指出“根据当前摘要信息无法完全判断”。"""
+4. 如果摘要信息不足，请明确指出“根据当前摘要信息无法完全判断”。{extra_constraints}"""
 
     def _build_reviewer_summary_prompt(
         self,
@@ -1163,17 +1425,81 @@ Skill 指令:
         
         if not abstract or len(abstract.strip()) < 10:
             return "摘要不可用"
-        
-        prompt = f"""将以下生物医学文献摘要翻译成中文（保持学术性，简洁）：
 
-{abstract[:1500]}
+        source_text = abstract.strip()
+        truncated_source = source_text[:4000]
 
-直接返回翻译，不添加解释。"""
-        
+        def build_prompt(source: str, repair_mode: bool = False) -> str:
+            if repair_mode:
+                return f"""请将以下英文论文摘要完整翻译成中文。
+
+硬性要求：
+1. 必须覆盖原摘要的全部关键信息，不能只翻译开头。
+2. 不要省略后半部分，不要输出半句，不要截断。
+3. 只输出中文翻译正文，不要加说明、标题或备注。
+
+英文摘要：
+{source}
+"""
+            return f"""将以下英文论文摘要完整翻译成中文（保持学术性、准确性和完整性）：
+
+硬性要求：
+1. 必须覆盖原摘要的主要内容，不要只翻译前半段。
+2. 不要省略结论、实验结果或限制部分。
+3. 只输出中文翻译正文，不添加解释。
+
+英文摘要：
+{source}
+"""
+
+        def looks_incomplete_translation(source: str, translation: str) -> bool:
+            text = str(translation or "").strip()
+            if not text:
+                return True
+            if text.startswith("翻译失败") or text.startswith("未配置") or text == "摘要不可用":
+                return True
+            if len(text) < 24:
+                return True
+
+            source_len = len(source.strip())
+            translated_len = len(text)
+            if source_len >= 400 and translated_len < max(80, int(source_len * 0.12)):
+                return True
+
+            english_tokens = re.findall(r"[A-Za-z]{4,}", source)
+            if len(english_tokens) >= 40 and translated_len < 120:
+                return True
+
+            if text[-1] in {"：", ":", "(", "（", ",", "，", ";", "；"}:
+                return True
+
+            truncated_markers = [
+                "论文首次",
+                "本文首次",
+                "研究首次",
+                "结果表明该",
+                "评价：",
+                "依据：",
+            ]
+            if any(text.endswith(marker) for marker in truncated_markers):
+                return True
+
+            return False
+
         for attempt in range(max_retries):
             try:
-                # 使用与分析相同的API调用逻辑
-                result = self._call_api_for_analysis_translate(prompt)
+                prompt = build_prompt(
+                    truncated_source, repair_mode=(attempt == max_retries - 1)
+                )
+                result = self._call_api_for_analysis_translate(prompt).strip()
+                if looks_incomplete_translation(truncated_source, result):
+                    if attempt < max_retries - 1:
+                        print(
+                            f"[Abstract CN] incomplete translation detected, retrying attempt={attempt + 1}/{max_retries}"
+                        )
+                        time.sleep(2 ** attempt)
+                        continue
+                    return "翻译失败: 中文翻译结果不完整，请稍后重试"
                 return result
                 
             except Exception as e:
@@ -1274,9 +1600,11 @@ Skill 指令:
             # 翻译（如果启用）
             if not skip_translation and abstract and len(abstract) > 50:
                 abstract_cn = self.translate_abstract(abstract)
-                paper_copy['abstract_cn'] = abstract_cn
                 if not abstract_cn.startswith('翻译失败') and not abstract_cn.startswith('未配置'):
+                    paper_copy['abstract_cn'] = abstract_cn
                     api_calls += 1
+                else:
+                    paper_copy['abstract_cn'] = ''
             else:
                 paper_copy['abstract_cn'] = ''
             

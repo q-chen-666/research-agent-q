@@ -22,7 +22,7 @@ from typing import Dict, List
 
 # 加载环境变量（使用绝对路径）
 _current_dir = os.path.dirname(os.path.abspath(__file__))
-env_file = os.path.join(_current_dir, ".env")
+env_file = os.path.join(os.path.dirname(_current_dir), ".env")
 if os.path.exists(env_file):
     with open(env_file, "r") as f:
         for line in f:
@@ -35,7 +35,7 @@ if os.path.exists(env_file):
 from models.user_manager import UserManager, get_predefined_categories, expand_keywords
 from core.cache_manager import SmartCache, CacheOptimizer
 from services.push_service import PersonalizedPushEngine, PushScheduler
-from core.analyzer import OptimizedAnalyzer, AnalysisQueue
+from core.analyzer import OptimizedAnalyzer, AnalysisQueue, get_system_api_config
 from models.keyword_group_manager import KeywordGroupManager
 
 # 导入v1模块（复用fetcher和scorer）- 从项目根目录
@@ -65,9 +65,12 @@ class LiteraturePushSystemV2:
         # push_engine 需要数据目录（不是数据库文件路径）
         self.data_dir = data_dir
         self.push_engine = PersonalizedPushEngine(self.data_dir)
+        system_api_config = get_system_api_config()
         self.analyzer = OptimizedAnalyzer(
-            api_key=os.getenv("DEEPSEEK_API_KEY"),
-            base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
+            api_key=system_api_config["api_key"],
+            base_url=system_api_config["base_url"],
+            provider=system_api_config["provider"],
+            model=system_api_config["model"],
             cache=self.cache,
         )
         self.analysis_queue = AnalysisQueue(
@@ -141,7 +144,25 @@ class LiteraturePushSystemV2:
             "max_auto_analyze": prefs.get("max_auto_analyze", 20),
         }
 
-    def run_for_user(self, user_id: str, days_back: int = None) -> Dict:
+    @staticmethod
+    def _normalize_abstract_translation(raw_translation) -> str:
+        """Normalize translation output without persisting failure placeholders."""
+        if raw_translation is None:
+            return ""
+        text = str(raw_translation).strip()
+        if not text:
+            return ""
+        if text.startswith("翻译失败") or text.startswith("未配置"):
+            return ""
+        return text
+
+    def run_for_user(
+        self,
+        user_id: str,
+        days_back: int = None,
+        force_refresh: bool = False,
+        group_id: str = None,
+    ) -> Dict:
         """
         为特定用户运行文献获取和推送
 
@@ -167,11 +188,19 @@ class LiteraturePushSystemV2:
         # 获取用户选择的文献源
         user_sources = self.user_manager.get_user_sources(user_id)
 
-        # 使用关键词组系统获取所有关键词
+        # 使用关键词组系统获取关键词。指定 group_id 时只更新当前组，避免把其他组结果混进来。
         kg_manager = KeywordGroupManager(self.db_path)
         user_groups = kg_manager.get_user_groups(user_id)
 
-        if not user_groups:
+        target_group = None
+        if group_id:
+            target_group = kg_manager.get_group(user_id, group_id)
+            if not target_group:
+                return {"success": False, "error": "关键词组不存在"}
+            if not target_group.get("is_active", True):
+                return {"success": False, "error": "关键词组已禁用"}
+            user_keywords = target_group.get("keywords", [])
+        elif not user_groups:
             # 如果没有关键词组，尝试使用旧版关键词
             user_keywords = user.get("keywords", [])
             if not user_keywords:
@@ -189,6 +218,8 @@ class LiteraturePushSystemV2:
         print(f"\n{'=' * 60}")
         print(f"为用户 {user['username']} 获取文献")
         print(f"关键词组数量: {len(user_groups) if user_groups else 0}")
+        if target_group:
+            print(f"当前更新组: {target_group.get('name')} ({group_id})")
         print(f"合并关键词: {', '.join(user_keywords)}")
         print(f"{'=' * 60}\n")
 
@@ -199,12 +230,14 @@ class LiteraturePushSystemV2:
             "cached_analysis": 0,
             "pushed": 0,
             "errors": [],
+            "group_id": group_id,
+            "group_name": target_group.get("name") if target_group else None,
         }
 
         try:
-            # 1. 检查搜索缓存
+            # 1. 检查搜索缓存。手动更新会强制刷新，确保文献来源状态来自本次真实抓取。
             print("[1/5] 检查搜索缓存...")
-            cached_hashes = self.cache.get_cached_search(
+            cached_hashes = None if force_refresh else self.cache.get_cached_search(
                 user_keywords, days_back, user_sources
             )
 
@@ -213,14 +246,19 @@ class LiteraturePushSystemV2:
                 print(f"✓ 从缓存获取 {len(cached_hashes)} 篇文献")
                 papers = self.cache.batch_get_papers(cached_hashes)
                 result["from_cache"] = len(papers)
+                result["cache_used"] = True
             else:
                 # 2. 从各源获取文献
                 print("[2/5] 从各源获取文献...")
+                if force_refresh:
+                    print("   - 手动更新已绕过搜索缓存，正在真实访问文献来源")
                 print(f"   - 文献源: {', '.join(user_sources)}")
                 papers = self.fetcher.fetch_all(
                     user_keywords, days_back, sources=user_sources
                 )
                 result["fetched"] = len(papers)
+                result["source_results"] = getattr(self.fetcher, "last_results_summary", {})
+                result["cache_used"] = False
                 print(f"✓ 获取到 {len(papers)} 篇文献")
 
                 # 将 datetime 对象转换为字符串以便 JSON 序列化
@@ -341,6 +379,33 @@ class LiteraturePushSystemV2:
                 if cached_analysis:
                     paper.update(cached_analysis)
                     paper["is_analyzed"] = True
+                    if (
+                        user_analyzer
+                        and not str(paper.get("abstract_cn", "")).strip()
+                        and len(str(paper.get("abstract", "")).strip()) > 50
+                    ):
+                        translated = self._normalize_abstract_translation(
+                            user_analyzer.translate_abstract(paper.get("abstract", ""))
+                        )
+                        if translated:
+                            paper["abstract_cn"] = translated
+                            self.cache.cache_analysis(
+                                paper.get("title", ""),
+                                paper.get("abstract", ""),
+                                {
+                                    "main_findings": paper.get("main_findings", ""),
+                                    "innovations": paper.get("innovations", ""),
+                                    "limitations": paper.get("limitations", ""),
+                                    "future_directions": paper.get(
+                                        "future_directions", ""
+                                    ),
+                                    "abstract_cn": translated,
+                                },
+                                paper_hash=paper.get("hash"),
+                            )
+                            print(
+                                f"[Abstract CN] backfilled cached translation for: {paper.get('title', '')[:80]}"
+                            )
                     cached_count += 1
                 else:
                     # 新文献加入待分析列表
@@ -408,10 +473,8 @@ class LiteraturePushSystemV2:
                             paper["future_directions"] = to_str(
                                 analysis.get("future_directions", "")
                             )
-                            paper["abstract_cn"] = (
-                                to_str(abstract_cn)
-                                if not abstract_cn.startswith("翻译失败")
-                                else ""
+                            paper["abstract_cn"] = self._normalize_abstract_translation(
+                                abstract_cn
                             )
                             paper["is_analyzed"] = True
 

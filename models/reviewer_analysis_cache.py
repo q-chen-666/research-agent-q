@@ -47,6 +47,29 @@ class ReviewerAnalysisCacheManager:
             ON reviewer_analysis_cache (user_id, paper_hash)
             """
         )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS reviewer_skill_cache (
+                cache_key TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                paper_hash TEXT NOT NULL,
+                skill_id TEXT NOT NULL,
+                prompt_version TEXT NOT NULL,
+                model_name TEXT NOT NULL,
+                skill_json TEXT NOT NULL,
+                section_json TEXT NOT NULL,
+                structured_paper_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        cur.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_reviewer_skill_cache_lookup
+            ON reviewer_skill_cache (user_id, paper_hash, skill_id, prompt_version, model_name)
+            """
+        )
         conn.commit()
         conn.close()
 
@@ -54,6 +77,160 @@ class ReviewerAnalysisCacheManager:
         normalized_skill_ids = sorted(str(skill_id) for skill_id in skill_ids)
         raw = f"{user_id}:{paper_hash}:{'|'.join(normalized_skill_ids)}"
         return hashlib.md5(raw.encode("utf-8")).hexdigest()
+
+    def build_skill_cache_key(
+        self,
+        user_id: str,
+        paper_hash: str,
+        skill_id: str,
+        prompt_version: str,
+        model_name: str,
+    ) -> str:
+        raw = f"{user_id}:{paper_hash}:{skill_id}:{prompt_version}:{model_name}"
+        return hashlib.md5(raw.encode("utf-8")).hexdigest()
+
+    def get_cached_skill_result(
+        self,
+        user_id: str,
+        paper_hash: str,
+        skill_id: str,
+        prompt_version: str,
+        model_name: str,
+    ) -> Optional[Dict]:
+        cache_key = self.build_skill_cache_key(
+            user_id=user_id,
+            paper_hash=paper_hash,
+            skill_id=skill_id,
+            prompt_version=prompt_version,
+            model_name=model_name,
+        )
+        conn = self._connect()
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT * FROM reviewer_skill_cache
+            WHERE cache_key = ? AND user_id = ?
+            """,
+            (cache_key, user_id),
+        )
+        row = cur.fetchone()
+        conn.close()
+        if not row:
+            return None
+        return {
+            "cache_key": row["cache_key"],
+            "user_id": row["user_id"],
+            "paper_hash": row["paper_hash"],
+            "skill_id": row["skill_id"],
+            "prompt_version": row["prompt_version"],
+            "model_name": row["model_name"],
+            "skill": json.loads(row["skill_json"]),
+            "section": json.loads(row["section_json"]),
+            "structured_paper": json.loads(row["structured_paper_json"] or "{}"),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def cache_skill_result(
+        self,
+        user_id: str,
+        paper_hash: str,
+        skill: Dict,
+        prompt_version: str,
+        model_name: str,
+        section: Dict,
+        structured_paper: Optional[Dict] = None,
+    ) -> Dict:
+        skill_id = str(skill["id"])
+        cache_key = self.build_skill_cache_key(
+            user_id=user_id,
+            paper_hash=paper_hash,
+            skill_id=skill_id,
+            prompt_version=prompt_version,
+            model_name=model_name,
+        )
+        now = datetime.now().isoformat()
+        conn = self._connect()
+        cur = conn.cursor()
+        cur.execute(
+            """
+            INSERT INTO reviewer_skill_cache
+            (cache_key, user_id, paper_hash, skill_id, prompt_version, model_name,
+             skill_json, section_json, structured_paper_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                skill_json = excluded.skill_json,
+                section_json = excluded.section_json,
+                structured_paper_json = excluded.structured_paper_json,
+                updated_at = excluded.updated_at
+            """,
+            (
+                cache_key,
+                user_id,
+                paper_hash,
+                skill_id,
+                prompt_version,
+                model_name,
+                json.dumps(skill, ensure_ascii=False),
+                json.dumps(section, ensure_ascii=False),
+                json.dumps(structured_paper or {}, ensure_ascii=False),
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+        conn.close()
+        return {"cache_key": cache_key, "updated_at": now}
+
+    def delete_cached_skill_results(
+        self,
+        user_id: str,
+        paper_hash: str,
+        skill_ids: List[str],
+        prompt_version: Optional[str] = None,
+        model_name: Optional[str] = None,
+    ) -> int:
+        if not skill_ids:
+            return 0
+        placeholders = ",".join("?" for _ in skill_ids)
+        params = [user_id, paper_hash, *[str(skill_id) for skill_id in skill_ids]]
+        conditions = [
+            "user_id = ?",
+            "paper_hash = ?",
+            f"skill_id IN ({placeholders})",
+        ]
+        if prompt_version:
+            conditions.append("prompt_version = ?")
+            params.append(prompt_version)
+        if model_name:
+            conditions.append("model_name = ?")
+            params.append(model_name)
+
+        conn = self._connect()
+        cur = conn.cursor()
+        cur.execute(
+            f"DELETE FROM reviewer_skill_cache WHERE {' AND '.join(conditions)}",
+            params,
+        )
+        deleted = cur.rowcount
+        conn.commit()
+        conn.close()
+        return deleted
+
+    def delete_all_skill_results_for_paper(self, user_id: str, paper_hash: str) -> int:
+        conn = self._connect()
+        cur = conn.cursor()
+        cur.execute(
+            """
+            DELETE FROM reviewer_skill_cache
+            WHERE user_id = ? AND paper_hash = ?
+            """,
+            (user_id, paper_hash),
+        )
+        deleted = cur.rowcount
+        conn.commit()
+        conn.close()
+        return deleted
 
     def get_cached_review(
         self,
@@ -129,6 +306,21 @@ class ReviewerAnalysisCacheManager:
             (cache_key, user_id),
         )
         deleted = cur.rowcount > 0
+        conn.commit()
+        conn.close()
+        return deleted
+
+    def delete_all_reviews_for_paper(self, user_id: str, paper_hash: str) -> int:
+        conn = self._connect()
+        cur = conn.cursor()
+        cur.execute(
+            """
+            DELETE FROM reviewer_analysis_cache
+            WHERE user_id = ? AND paper_hash = ?
+            """,
+            (user_id, paper_hash),
+        )
+        deleted = cur.rowcount
         conn.commit()
         conn.close()
         return deleted

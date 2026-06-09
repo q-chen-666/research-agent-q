@@ -66,9 +66,48 @@ class PaperFetcher:
             'description': '化学预印本'
         }
     }
+
+    SOURCE_RUNTIME_STATUS = {
+        'pubmed': {
+            'available': True,
+            'status': 'stable',
+            'note': '稳定可用'
+        },
+        'biorxiv': {
+            'available': True,
+            'status': 'stable',
+            'note': '稳定可用'
+        },
+        'medrxiv': {
+            'available': True,
+            'status': 'stable',
+            'note': '稳定可用，但不同关键词下结果量可能较少'
+        },
+        'arxiv': {
+            'available': True,
+            'status': 'stable',
+            'note': '稳定可用，偏计算机、数学与交叉学科'
+        },
+        'psyarxiv': {
+            'available': True,
+            'status': 'experimental',
+            'note': '当前抓取稳定性较差，可能返回 0 条或失败，可手动重试'
+        },
+        'nber': {
+            'available': True,
+            'status': 'limited',
+            'note': '仅适用于经济学/工作论文，生物医学关键词通常命中极少'
+        },
+        'chemrxiv': {
+            'available': True,
+            'status': 'experimental',
+            'note': '当前站点偶发 403，可能抓取失败，可手动重试'
+        }
+    }
     
     def __init__(self, pubmed_email: str):
         self.pubmed_email = pubmed_email
+        self.last_results_summary = {}
         self.base_urls = {
             'pubmed': 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils',
             'biorxiv': 'https://api.biorxiv.org',
@@ -678,39 +717,81 @@ class PaperFetcher:
     def fetch_arxiv(self, keywords: List[str], days_back: int = 2, categories: List[str] = None) -> List[Dict]:
         """从arXiv获取文献"""
         papers = []
+        seen_keys = set()
         
         # 默认订阅的分类
         if categories is None:
-            categories = ['cs.AI', 'cs.LG', 'q-bio.BM', 'q-bio.CB', 'stat.ML']
+            categories = ['cs.AI', 'cs.LG', 'cs.CL', 'cs.RO', 'cs.SE', 'cs.HC', 'stat.ML', 'q-bio.BM', 'q-bio.CB']
         
         try:
-            # 构建查询
-            query = ' OR '.join([f'all:{kw}' for kw in keywords])
-            
-            # arXiv API
-            params = {
-                'search_query': query,
-                'start': 0,
-                'max_results': 50,
-                'sortBy': 'submittedDate',
-                'sortOrder': 'descending'
-            }
-            
-            response = requests.get(self.base_urls['arxiv'], params=params, timeout=30)
-            response.raise_for_status()
-            
-            # 解析XML
-            root = ET.fromstring(response.content)
-            
-            # arXiv XML 使用了 Atom 命名空间
+            end_date = datetime.now()
+            start_date = end_date - timedelta(days=days_back)
+
+            keyword_clauses = []
+            for kw in keywords:
+                kw = (kw or '').strip()
+                if not kw:
+                    continue
+                escaped_kw = kw.replace('"', '')
+                if ' ' in escaped_kw:
+                    keyword_clauses.append(f'ti:"{escaped_kw}"')
+                    keyword_clauses.append(f'abs:"{escaped_kw}"')
+                    keyword_clauses.append(f'all:"{escaped_kw}"')
+                else:
+                    keyword_clauses.append(f'ti:{escaped_kw}')
+                    keyword_clauses.append(f'abs:{escaped_kw}')
+                    keyword_clauses.append(f'all:{escaped_kw}')
+
+            if not keyword_clauses:
+                return papers
+
+            category_query = ' OR '.join([f'cat:{cat}' for cat in categories if cat])
+            keyword_query = ' OR '.join(keyword_clauses)
+            search_query = f'({category_query}) AND ({keyword_query})' if category_query else keyword_query
+
             ns = {'atom': 'http://www.w3.org/2005/Atom'}
-            
-            for entry in root.findall('.//atom:entry', ns):
-                paper = self._parse_arxiv_entry(entry, keywords, ns)
-                if paper:
+            page_size = 100
+            max_pages = 3
+
+            for page in range(max_pages):
+                params = {
+                    'search_query': search_query,
+                    'start': page * page_size,
+                    'max_results': page_size,
+                    'sortBy': 'submittedDate',
+                    'sortOrder': 'descending'
+                }
+
+                response = requests.get(self.base_urls['arxiv'], params=params, timeout=30)
+                response.raise_for_status()
+                root = ET.fromstring(response.content)
+                entries = root.findall('.//atom:entry', ns)
+                if not entries:
+                    break
+
+                page_hits = 0
+                for entry in entries:
+                    paper = self._parse_arxiv_entry(entry, keywords, ns)
+                    if not paper:
+                        continue
+
+                    publication_date = paper.get('publication_date')
+                    if not publication_date or publication_date < start_date:
+                        continue
+
+                    unique_key = paper.get('doi') or paper.get('url') or paper.get('title', '').lower()
+                    if not unique_key or unique_key in seen_keys:
+                        continue
+
+                    seen_keys.add(unique_key)
                     papers.append(paper)
-            
-            print(f"Found {len(papers)} papers from arXiv")
+                    page_hits += 1
+
+                # 结果已按日期倒序；如果当前页已经没有命中，后续页一般也不会更近
+                if page_hits == 0:
+                    break
+
+            print(f"Found {len(papers)} papers from arXiv within {days_back} days using categories: {', '.join(categories)}")
             
         except Exception as e:
             print(f"Error fetching from arXiv: {e}")
@@ -1053,6 +1134,7 @@ class PaperFetcher:
         print(f"  - 成功: {success_count}/{len(sources)} 个源")
         print(f"  - 总计: {total_papers} 篇文献")
         print(f"  - 来源汇总: {results_summary}")
+        self.last_results_summary = results_summary
         
         # 去重(基于标题+DOI)
         seen = set()
@@ -1169,7 +1251,12 @@ class PaperFetcher:
     @staticmethod
     def get_available_sources() -> Dict:
         """获取所有可用的文献源"""
-        return PaperFetcher.PAPER_SOURCES
+        sources = {}
+        for key, info in PaperFetcher.PAPER_SOURCES.items():
+            merged = dict(info)
+            merged.update(PaperFetcher.SOURCE_RUNTIME_STATUS.get(key, {}))
+            sources[key] = merged
+        return sources
         
         # 去重（基于DOI或标题）
         seen = {}

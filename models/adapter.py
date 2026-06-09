@@ -431,7 +431,8 @@ class GroupViewedPaper:
         data = {
             'group_id': getattr(self, 'group_id', None),
             'paper_id': getattr(self, 'paper_id', None),
-            'viewed_at': getattr(self, 'viewed_at', None)
+            'viewed_at': getattr(self, 'viewed_at', None),
+            'reading_stage': getattr(self, 'reading_stage', 'archived')
         }
         # 检查是否已存在
         check = db.fetchone(
@@ -440,8 +441,13 @@ class GroupViewedPaper:
         )
         if not check:
             db.execute(
-                'INSERT INTO group_viewed_papers (group_id, paper_id, viewed_at) VALUES (?, ?, ?)',
-                (data['group_id'], data['paper_id'], data['viewed_at'])
+                'INSERT INTO group_viewed_papers (group_id, paper_id, viewed_at, reading_stage) VALUES (?, ?, ?, ?)',
+                (data['group_id'], data['paper_id'], data['viewed_at'], data['reading_stage'])
+            )
+        else:
+            db.execute(
+                'UPDATE group_viewed_papers SET viewed_at = ?, reading_stage = ? WHERE group_id = ? AND paper_id = ?',
+                (data['viewed_at'], data['reading_stage'], data['group_id'], data['paper_id'])
             )
 
 class UserPaper:

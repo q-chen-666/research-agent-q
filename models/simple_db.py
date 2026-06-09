@@ -183,10 +183,20 @@ class SimpleDatabase:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 group_id TEXT NOT NULL,
                 paper_id TEXT NOT NULL,
-                viewed_at TEXT
+                viewed_at TEXT,
+                reading_stage TEXT DEFAULT 'archived'
             )
         ''')
         
+        cursor.execute("PRAGMA table_info(group_viewed_papers)")
+        group_viewed_columns = [row[1] for row in cursor.fetchall()]
+        if 'reading_stage' not in group_viewed_columns:
+            try:
+                cursor.execute("ALTER TABLE group_viewed_papers ADD COLUMN reading_stage TEXT DEFAULT 'archived'")
+                cursor.execute("UPDATE group_viewed_papers SET reading_stage = 'archived' WHERE reading_stage IS NULL OR reading_stage = ''")
+            except Exception as e:
+                print(f"Failed to add reading_stage column: {e}")
+
         conn.commit()
         conn.close()
         

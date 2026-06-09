@@ -10,6 +10,8 @@ from typing import Dict, List, Optional
 
 from models.adapter import get_db_session, KeywordGroup, GroupSavedPaper, GroupViewedPaper
 
+READING_STAGES = {'to_read', 'skimming', 'intensive', 'archived'}
+
 class KeywordGroupManager:
     """
     关键词组管理器
@@ -201,7 +203,9 @@ class KeywordGroupManager:
         try:
             # 统计收藏的文献数（从数据库）
             saved_count = db.query(GroupSavedPaper).filter_by(group_id=group_id).count()
-            viewed_count = db.query(GroupViewedPaper).filter_by(group_id=group_id).count()
+            viewed_count = db.query(GroupViewedPaper).filter_by(
+                group_id=group_id, reading_stage='archived'
+            ).count()
             
             last_viewed = db.query(GroupViewedPaper).filter_by(group_id=group_id).first()
             
@@ -416,13 +420,68 @@ class KeywordGroupManager:
             if not group:
                 return False
             
-            viewed = db.query(GroupViewedPaper).filter_by(group_id=group_id, paper_id=paper_hash).first()
+            viewed = db.query(GroupViewedPaper).filter_by(
+                group_id=group_id,
+                paper_id=paper_hash,
+                reading_stage='archived'
+            ).first()
             
             return viewed is not None
             
         finally:
             db.close()
     
+    def set_paper_reading_stage_in_group(self, user_id: str, group_id: str, paper_hash: str, reading_stage: str) -> Dict:
+        """保存组内论文阅读阶段。只有 archived 阶段会计入已读统计。"""
+        if reading_stage not in READING_STAGES:
+            return {'success': False, 'error': '无效的阅读阶段'}
+
+        db = self._get_session()
+        try:
+            group = db.query(KeywordGroup).filter_by(id=group_id, user_id=user_id).first()
+            if not group:
+                return {'success': False, 'error': '关键词组不存在'}
+
+            now = datetime.now().isoformat()
+            from models.simple_db import get_db
+            simple_db = get_db()
+            existing = simple_db.fetchone(
+                "SELECT id FROM group_viewed_papers WHERE group_id = ? AND paper_id = ?",
+                (group_id, paper_hash)
+            )
+
+            if existing:
+                simple_db.execute(
+                    "UPDATE group_viewed_papers SET reading_stage = ?, viewed_at = ? WHERE group_id = ? AND paper_id = ?",
+                    (reading_stage, now, group_id, paper_hash)
+                )
+            else:
+                simple_db.execute(
+                    "INSERT INTO group_viewed_papers (group_id, paper_id, viewed_at, reading_stage) VALUES (?, ?, ?, ?)",
+                    (group_id, paper_hash, now, reading_stage)
+                )
+            return {'success': True, 'reading_stage': reading_stage}
+        except Exception as e:
+            return {'success': False, 'error': f'保存阅读阶段失败: {str(e)}'}
+        finally:
+            db.close()
+
+    def get_reading_stages_in_group(self, user_id: str, group_id: str) -> Dict[str, str]:
+        """批量获取当前组内论文阅读阶段。未记录的论文由前端视为 to_read。"""
+        db = self._get_session()
+        try:
+            group = db.query(KeywordGroup).filter_by(id=group_id, user_id=user_id).first()
+            if not group:
+                return {}
+
+            records = db.query(GroupViewedPaper).filter_by(group_id=group_id).all()
+            return {
+                record.paper_id: (getattr(record, 'reading_stage', None) or 'archived')
+                for record in records
+            }
+        finally:
+            db.close()
+
     def update_group_access_time(self, user_id: str, group_id: str):
         """更新组的最后访问时间"""
         # 通过添加一条浏览记录来实现

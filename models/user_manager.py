@@ -554,9 +554,11 @@ class UserManager:
                 'update_frequency_days': prefs.get('update_frequency_days', 7),
                 'max_auto_analyze': prefs.get('max_auto_analyze', 20),
                 'has_custom_api': bool(prefs.get('api_key')),
-                'model': prefs.get('model', 'deepseek-chat'),
+                'model': prefs.get('model', 'deepseek-v4-flash'),
                 'sources': prefs.get('sources', ['pubmed', 'biorxiv', 'medrxiv']),
                 'paper_type_filter': prefs.get('paper_type_filter', ''),
+                'reading_stage_filter': prefs.get('reading_stage_filter', ''),
+                'recent_days_filter': prefs.get('recent_days_filter', 0),
                 'sort_type': prefs.get('sort_type', 'personalized'),
                 'min_score_threshold': prefs.get('min_score_threshold', 0),
             }

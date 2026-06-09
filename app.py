@@ -78,7 +78,7 @@ if os.path.exists(env_file):
 from models.user_manager import UserManager, get_predefined_categories, expand_keywords
 from core.cache_manager import SmartCache
 from services.push_service import PersonalizedPushEngine, PushScheduler
-from core.analyzer import OptimizedAnalyzer, AnalysisQueue
+from core.analyzer import OptimizedAnalyzer, AnalysisQueue, get_system_api_config
 from core.system import LiteraturePushSystemV2
 from models.keyword_group_manager import KeywordGroupManager
 from models.reviewer_analysis_cache import ReviewerAnalysisCacheManager
@@ -106,6 +106,34 @@ reviewer_analysis_cache_manager = ReviewerAnalysisCacheManager(
 )
 
 encryption_manager = get_encryption_manager()
+
+
+def normalize_abstract_translation(raw_translation):
+    """Normalize translation output without overwriting valid state with failure text."""
+    if raw_translation is None:
+        return ""
+    text = str(raw_translation).strip()
+    if not text:
+        return ""
+    if text.startswith("翻译失败") or text.startswith("未配置"):
+        return ""
+    return text
+
+
+def is_usable_abstract_translation(source_abstract, translation):
+    """Return True only for complete-enough Chinese abstract translations."""
+    source = str(source_abstract or "").strip()
+    text = normalize_abstract_translation(translation)
+    if not text:
+        return False
+    if len(text) < 24:
+        return False
+    if len(source) >= 400 and len(text) < max(80, int(len(source) * 0.12)):
+        return False
+    if text[-1] in {"：", ":", "(", "（", ",", "，", ";", "；"}:
+        return False
+    truncated_markers = ("论文首次", "本文首次", "研究首次", "结果表明该", "评价：", "依据：")
+    return not any(text.endswith(marker) for marker in truncated_markers)
 
 
 def ensure_local_user():
@@ -143,6 +171,83 @@ def ensure_local_user():
         return existing_user["id"]
 
     return LOCAL_USER_ID
+
+
+def get_system_api_status():
+    system_api_config = get_system_api_config()
+    return {
+        "has_system_api": bool(system_api_config["has_api_key"]),
+        "default_provider": system_api_config["provider"],
+        "default_model": system_api_config["model"],
+        "default_base_url": system_api_config["base_url"],
+        "config_path": env_file,
+        "config_keys": {
+            "provider": "API_PROVIDER",
+            "api_key": "DEEPSEEK_API_KEY or API_KEY",
+            "base_url": "DEEPSEEK_BASE_URL or API_BASE_URL",
+            "model": "MODEL",
+        },
+    }
+
+
+REVIEWER_SKILL_PROMPT_VERSION = "reviewer_skill_v2"
+REVIEWER_STRUCTURE_VERSION = "paper_structure_v1"
+
+
+def build_reviewer_structured_paper(paper, analysis_context):
+    """Build an abstract-level shared paper structure for reviewer skills.
+
+    This does not download PDFs or parse full-text sections. The fields below are
+    derived only from title, abstract, paper metadata, and cached analysis_context.
+    """
+    title = paper.get("title", "")
+    abstract = paper.get("abstract", "")
+    authors = paper.get("authors", "")
+    journal = paper.get("journal", "")
+    published_date = paper.get("published_date") or paper.get("date", "")
+    source = paper.get("source", "")
+
+    return {
+        "version": REVIEWER_STRUCTURE_VERSION,
+        "source_level": "abstract_only",
+        "paper_id": paper.get("hash", ""),
+        "title": title,
+        "abstract": abstract,
+        "authors": authors,
+        "journal": journal,
+        "published_date": published_date,
+        "source": source,
+        "problem": f"{title}\n\n{abstract[:800]}".strip(),
+        "method": (analysis_context.get("method") or analysis_context.get("innovations") or abstract[:800]).strip(),
+        "data": (analysis_context.get("data") or paper.get("paper_type") or paper.get("document_type") or "").strip(),
+        "results": (analysis_context.get("results") or analysis_context.get("main_findings") or "").strip(),
+        "limitations": (analysis_context.get("limitations") or "").strip(),
+    }
+
+
+def build_reviewer_analysis_context(paper):
+    analysis_context = {
+        "main_findings": paper.get("main_findings", ""),
+        "innovations": paper.get("innovations", ""),
+        "limitations": paper.get("limitations", ""),
+        "future_directions": paper.get("future_directions", ""),
+        "abstract_cn": paper.get("abstract_cn", ""),
+    }
+    title = paper.get("title", "")
+    abstract = paper.get("abstract", "")
+    cached_analysis = system.cache.get_cached_analysis(title, abstract)
+    if cached_analysis:
+        for key, value in cached_analysis.items():
+            if not analysis_context.get(key):
+                analysis_context[key] = value
+
+    structured_paper = build_reviewer_structured_paper(paper, analysis_context)
+    analysis_context["structured_paper"] = structured_paper
+    analysis_context["problem"] = structured_paper["problem"]
+    analysis_context["method"] = structured_paper["method"]
+    analysis_context["data"] = structured_paper["data"]
+    analysis_context["results"] = structured_paper["results"]
+    return analysis_context, structured_paper
 
 
 # ============ API限流配置 (V2.6) ============
@@ -214,7 +319,7 @@ update_tasks = {}
 update_tasks_lock = threading.Lock()
 
 
-def run_update_task(user_id):
+def run_update_task(user_id, group_id=None):
     """在后台线程运行更新任务"""
     import sys
     import os
@@ -237,12 +342,14 @@ def run_update_task(user_id):
         )
 
         with update_tasks_lock:
+            existing_task = update_tasks.get(user_id, {})
             update_tasks[user_id] = {
                 "status": "running",
                 "result": None,
-                "started_at": datetime.now(),
+                "started_at": existing_task.get("started_at", datetime.now()),
                 "completed_at": None,
                 "message": "正在获取文献...",
+                "group_id": group_id,
             }
 
         print(f"[后台任务] 开始为用户 {user_id} 更新文献")
@@ -250,7 +357,7 @@ def run_update_task(user_id):
 
         # 执行更新（在 try 块中，确保异常被捕获）
         try:
-            result = system.run_for_user(user_id)
+            result = system.run_for_user(user_id, force_refresh=True, group_id=group_id)
         except Exception as e:
             print(f"[后台任务] system.run_for_user 执行异常:", file=sys.stderr)
             print(f"  异常类型: {type(e).__name__}", file=sys.stderr)
@@ -268,6 +375,13 @@ def run_update_task(user_id):
                         "fetched": result.get("fetched", 0),
                         "from_cache": result.get("from_cache", 0),
                         "new_analysis": result.get("new_analysis", 0),
+                        "cached_analysis": result.get("cached_analysis", 0),
+                        "pushed": result.get("pushed", 0),
+                        "group_id": result.get("group_id"),
+                        "group_name": result.get("group_name"),
+                        "cache_used": result.get("cache_used", False),
+                        "source_results": result.get("source_results", {}),
+                        "completed_at": datetime.now().isoformat(),
                     },
                 },
             )
@@ -322,38 +436,6 @@ def run_update_task(user_id):
             }
     finally:
         print(f"[后台任务] 函数即将返回，用户ID: {user_id}")
-
-        print(f"[后台任务] 开始为用户 {user_id} 更新文献")
-
-        # 执行更新
-        result = system.run_for_user(user_id)
-
-        # 保存最后更新时间到用户偏好
-        try:
-            system.user_manager.update_preferences(
-                user_id,
-                {
-                    "last_manual_update_at": datetime.now().isoformat(),
-                    "last_manual_update_result": {
-                        "fetched": result.get("fetched", 0),
-                        "from_cache": result.get("from_cache", 0),
-                        "new_analysis": result.get("new_analysis", 0),
-                    },
-                },
-            )
-        except Exception as e:
-            print(f"[后台任务] 保存更新时间失败: {e}", file=sys.stderr)
-
-        with update_tasks_lock:
-            update_tasks[user_id] = {
-                "status": "completed",
-                "result": result,
-                "started_at": update_tasks[user_id]["started_at"],
-                "completed_at": datetime.now(),
-                "message": f"获取完成: {result.get('fetched', 0)} 篇新文献",
-            }
-
-        print(f"[后台任务] 用户 {user_id} 更新完成: {result}")
 
 
 def cleanup_old_tasks():
@@ -677,6 +759,108 @@ def api_get_personalized_papers():
     # 限制每页最大数量，防止内存溢出
     per_page = min(per_page, 50)
     page = max(page, 1)
+    try:
+        recent_days_filter = int(request.args.get("recent_days_filter", 0) or 0)
+    except (ValueError, TypeError):
+        recent_days_filter = 0
+    recent_days_filter = max(0, min(365, recent_days_filter))
+    paper_type_filter = (request.args.get("paper_type_filter", "") or "").strip()
+    reading_stage_filter = (request.args.get("reading_stage_filter", "") or "").strip()
+    saved_status = (request.args.get("saved_status", "all") or "all").strip()
+    sort_type = (request.args.get("sort_type", "personalized") or "personalized").strip()
+    try:
+        min_score_threshold = int(request.args.get("min_score_threshold", 0) or 0)
+    except (ValueError, TypeError):
+        min_score_threshold = 0
+    min_score_threshold = max(0, min(100, min_score_threshold))
+
+    def filter_papers_by_recent_days(papers, recent_days):
+        if recent_days <= 0:
+            return papers
+        now_dt = datetime.now()
+        cutoff = now_dt - timedelta(days=recent_days)
+        filtered = []
+        for paper in papers:
+            raw_date = (
+                paper.get("publication_date")
+                or paper.get("pub_date")
+                or paper.get("created_at")
+            )
+            if not raw_date:
+                continue
+            parsed_date = None
+            if hasattr(raw_date, "isoformat"):
+                parsed_date = raw_date
+            elif isinstance(raw_date, str):
+                normalized = raw_date.strip().replace("Z", "+00:00")
+                try:
+                    parsed_date = datetime.fromisoformat(normalized)
+                except ValueError:
+                    try:
+                        parsed_date = datetime.strptime(normalized[:10], "%Y-%m-%d")
+                    except ValueError:
+                        parsed_date = None
+            if parsed_date is None:
+                continue
+            if parsed_date.tzinfo is not None:
+                parsed_date = parsed_date.replace(tzinfo=None)
+            if cutoff <= parsed_date <= now_dt:
+                filtered.append(paper)
+        return filtered
+
+    def apply_ui_filters(papers, saved_hashes=None):
+        filtered = list(papers)
+        if min_score_threshold > 0:
+            filtered = [
+                paper
+                for paper in filtered
+                if (paper.get("personalized_score") or 0) >= min_score_threshold
+            ]
+        if paper_type_filter:
+            filtered = [
+                paper
+                for paper in filtered
+                if (paper.get("paper_type") or "") == paper_type_filter
+            ]
+        if reading_stage_filter:
+            filtered = [
+                paper
+                for paper in filtered
+                if (paper.get("reading_stage") or "to_read") == reading_stage_filter
+            ]
+        if saved_status == "saved":
+            saved_hashes = saved_hashes or set()
+            filtered = [
+                paper for paper in filtered if (paper.get("hash") or "") in saved_hashes
+            ]
+        return filtered
+
+    def sort_scored_papers(papers):
+        if sort_type == "date":
+            def parse_sort_date(paper):
+                raw_date = (
+                    paper.get("publication_date")
+                    or paper.get("pub_date")
+                    or paper.get("created_at")
+                    or ""
+                )
+                if hasattr(raw_date, "timestamp"):
+                    return raw_date.timestamp()
+                if isinstance(raw_date, str):
+                    try:
+                        parsed = datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
+                        if parsed.tzinfo is not None:
+                            parsed = parsed.replace(tzinfo=None)
+                        return parsed.timestamp()
+                    except ValueError:
+                        return 0
+                return 0
+            papers.sort(key=parse_sort_date, reverse=True)
+        elif sort_type == "if":
+            papers.sort(key=lambda x: x.get("impact_factor") or 0, reverse=True)
+        else:
+            papers.sort(key=lambda x: x.get("personalized_score") or 0, reverse=True)
+        return papers
 
     # 检查是否指定了关键词组
     group_id = request.args.get("group_id")
@@ -685,7 +869,20 @@ def api_get_personalized_papers():
         # 使用特定关键词组
         group = keyword_group_manager.get_group(user_id, group_id)
         if not group:
-            return jsonify({"success": False, "error": "关键词组不存在"}), 404
+            groups = keyword_group_manager.get_user_groups(user_id)
+            group = next((g for g in groups if g.get("is_active", True)), None)
+            if not group:
+                return jsonify(
+                    {
+                        "success": True,
+                        "papers": [],
+                        "saved_papers": [],
+                        "total": 0,
+                        "original_total": 0,
+                        "message": "关键词组不存在，请先创建或启用关键词组",
+                    }
+                )
+            group_id = group["id"]
 
         if not group.get("is_active", True):
             return jsonify(
@@ -713,20 +910,34 @@ def api_get_personalized_papers():
         )
         global_saved_set = set(global_saved_papers)
 
-        # 从缓存获取所有文献并筛选
-        all_papers = list(system.cache.papers_cache.values())
-
-        scored_papers = system.push_engine.get_personalized_papers_for_group(
-            user_id=user_id,
-            group=group,
-            available_papers=all_papers,
-            limit=100,  # 内部限制最多返回100篇，避免内存溢出
-        )
-
+        # 关键词组页面应沿用缓存索引召回候选，避免即时全库严格匹配把推送数量压窄到 0。
+        paper_hashes = system.cache.find_papers_by_keywords(user_keywords)
+        papers = system.cache.batch_get_papers(paper_hashes)
+        scored_papers = []
+        for paper in papers:
+            if not paper:
+                continue
+            paper_copy = paper.copy()
+            paper_hash = paper.get("hash") or system.cache._get_paper_hash(paper)
+            paper_copy["hash"] = paper_hash
+            paper_copy["personalized_score"] = system.push_engine._calculate_paper_score(
+                paper, user_keywords
+            )
+            scored_papers.append(paper_copy)
         # 为文献添加收藏状态
         for paper in scored_papers:
             paper_hash = paper.get("hash")
             paper["is_saved"] = paper_hash in global_saved_set
+        reading_stages = keyword_group_manager.get_reading_stages_in_group(user_id, group_id)
+        for paper in scored_papers:
+            paper["reading_stage"] = reading_stages.get(paper.get("hash"), "to_read")
+
+        original_total = len(scored_papers)
+        scored_papers = filter_papers_by_recent_days(
+            scored_papers, recent_days_filter
+        )
+        scored_papers = apply_ui_filters(scored_papers, global_saved_set)
+        scored_papers = sort_scored_papers(scored_papers)
 
         # 分页
         start_idx = (page - 1) * per_page
@@ -742,6 +953,7 @@ def api_get_personalized_papers():
                 "saved_papers": saved_papers,
                 "global_saved_papers": global_saved_papers,
                 "total": total,
+                "original_total": original_total,
                 "pagination": {
                     "page": page,
                     "per_page": per_page,
@@ -777,8 +989,10 @@ def api_get_personalized_papers():
         paper_copy["is_saved"] = paper_copy["hash"] in saved_papers
         scored_papers.append(paper_copy)
 
-    # 按分数排序
-    scored_papers.sort(key=lambda x: x.get("personalized_score", 0), reverse=True)
+    original_total = len(scored_papers)
+    scored_papers = filter_papers_by_recent_days(scored_papers, recent_days_filter)
+    scored_papers = apply_ui_filters(scored_papers, set(saved_papers))
+    scored_papers = sort_scored_papers(scored_papers)
 
     # 获取分页参数
     try:
@@ -796,7 +1010,7 @@ def api_get_personalized_papers():
     # V2.6 优化：服务端分页，只标记当前页的文献为已浏览
     if page == 1:
         paper_hashes = [p["hash"] for p in paged_papers]
-        system.push_engine.mark_papers_as_seen(user_id, paper_hashes)
+        # 阅读阶段由用户手动选择；加载列表不再自动记为已读。
 
     # V2.6 优化：返回分页后的文献，包含完整分页信息
     total = len(scored_papers)
@@ -806,6 +1020,7 @@ def api_get_personalized_papers():
             "papers": paged_papers,  # V2.6 修复：返回分页后的文献
             "saved_papers": saved_papers,
             "total": total,
+            "original_total": original_total,
             "pagination": {
                 "page": page,
                 "per_page": per_page,
@@ -841,7 +1056,6 @@ def api_get_group_papers(group_id):
     papers = system.push_engine.get_personalized_papers_for_group(
         user_id=user_id, group=group, available_papers=all_papers, limit=50
     )
-
     # 获取该组收藏的文献
     saved_hashes = keyword_group_manager.get_saved_papers_in_group(user_id, group_id)
     saved_papers = []
@@ -853,9 +1067,9 @@ def api_get_group_papers(group_id):
     keyword_group_manager.update_group_access_time(user_id, group_id)
 
     # 标记文献为已浏览（关键词组）
-    paper_hashes = [p["hash"] for p in papers]
-    for ph in paper_hashes:
-        keyword_group_manager.mark_paper_viewed_in_group(user_id, group_id, ph)
+    reading_stages = keyword_group_manager.get_reading_stages_in_group(user_id, group_id)
+    for paper in papers:
+        paper["reading_stage"] = reading_stages.get(paper.get("hash"), "to_read")
 
     return jsonify(
         {
@@ -888,7 +1102,6 @@ def api_save_paper_to_group(group_id, paper_hash):
 
     # 收藏文献
     result = keyword_group_manager.save_paper_to_group(user_id, group_id, paper_hash)
-
     if result["success"]:
         return jsonify({"success": True, "message": "文献已收藏到该组"})
     else:
@@ -913,7 +1126,6 @@ def api_unsave_paper_from_group(group_id, paper_hash):
     result = keyword_group_manager.unsave_paper_from_group(
         user_id, group_id, paper_hash
     )
-
     if result["success"]:
         return jsonify({"success": True, "message": "文献已取消收藏"})
     else:
@@ -953,11 +1165,9 @@ def api_get_user_settings():
     if settings is None:
         return jsonify({"success": False, "error": "用户不存在"}), 404
 
-    has_system_api = bool(os.getenv("DEEPSEEK_API_KEY"))
-    settings["has_system_api"] = has_system_api
-    settings["api_mode"] = (
-        "custom" if settings.get("has_custom_api") else ("default" if has_system_api else "missing")
-    )
+    system_api_status = get_system_api_status()
+    settings.update(system_api_status)
+    settings["api_mode"] = "custom" if settings.get("has_custom_api") else "default"
 
     return jsonify({"success": True, "settings": settings})
 
@@ -969,7 +1179,7 @@ def api_get_available_sources():
     try:
         from v1.fetcher import PaperFetcher
 
-        return jsonify({"success": True, "sources": PaperFetcher.PAPER_SOURCES})
+        return jsonify({"success": True, "sources": PaperFetcher.get_available_sources()})
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
 
@@ -1026,6 +1236,12 @@ def api_update_user_settings():
     ui_preferences = {}
     if "paper_type_filter" in data:
         ui_preferences["paper_type_filter"] = data.get("paper_type_filter") or ""
+    if "reading_stage_filter" in data:
+        reading_stage_filter = data.get("reading_stage_filter") or ""
+        allowed_reading_stages = {"", "to_read", "skimming", "intensive", "archived"}
+        ui_preferences["reading_stage_filter"] = (
+            reading_stage_filter if reading_stage_filter in allowed_reading_stages else ""
+        )
     if "sort_type" in data:
         ui_preferences["sort_type"] = data.get("sort_type") or "personalized"
     if "min_score_threshold" in data:
@@ -1035,17 +1251,22 @@ def api_update_user_settings():
             )
         except (TypeError, ValueError):
             ui_preferences["min_score_threshold"] = 0
+    if "recent_days_filter" in data:
+        try:
+            ui_preferences["recent_days_filter"] = max(
+                0, min(365, int(data.get("recent_days_filter", 0)))
+            )
+        except (TypeError, ValueError):
+            ui_preferences["recent_days_filter"] = 0
     if ui_preferences:
         result = system.user_manager.update_preferences(user_id, ui_preferences)
         if not result["success"]:
             return jsonify(result), 400
 
     updated_settings = system.user_manager.get_user_settings(user_id) or {}
-    has_system_api = bool(os.getenv("DEEPSEEK_API_KEY"))
-    updated_settings["has_system_api"] = has_system_api
-    updated_settings["api_mode"] = (
-        "custom" if updated_settings.get("has_custom_api") else ("default" if has_system_api else "missing")
-    )
+    system_api_status = get_system_api_status()
+    updated_settings.update(system_api_status)
+    updated_settings["api_mode"] = "custom" if updated_settings.get("has_custom_api") else "default"
     return jsonify({"success": True, "message": "设置已保存", "settings": updated_settings})
 
 
@@ -1053,14 +1274,7 @@ def api_update_user_settings():
 @app.route("/api/user/system-api-info")
 def api_get_system_api_info():
     """获取系统默认API配置信息"""
-    return jsonify(
-        {
-            "success": True,
-            "has_system_api": bool(os.getenv("DEEPSEEK_API_KEY")),
-            "default_provider": "deepseek",
-            "default_model": "deepseek-chat",
-        }
-    )
+    return jsonify({"success": True, **get_system_api_status()})
 
 
 # API: 修改密码
@@ -1168,12 +1382,15 @@ def api_change_password():
             user_id=user_id,
             group=group,
             available_papers=all_papers,
-            limit=100,  # 内部限制最多返回100篇，避免内存溢出
+            limit=None,
         )
 
         # 标记是否已在当前组收藏
         for paper in scored_papers:
             paper["is_saved"] = paper["hash"] in saved_set
+        reading_stages = keyword_group_manager.get_reading_stages_in_group(user_id, group_id)
+        for paper in scored_papers:
+            paper["reading_stage"] = reading_stages.get(paper["hash"], "to_read")
 
         # V2.6 优化：服务端分页
         total = len(scored_papers)
@@ -1185,11 +1402,11 @@ def api_change_password():
         if page == 1:
             # 标记文献为已浏览（全局）
             paper_hashes = [p["hash"] for p in paginated_papers]
-            system.push_engine.mark_papers_as_seen(user_id, paper_hashes)
+            # 阅读阶段由用户手动选择；加载列表不再自动记为已读。
 
             # 标记文献为已浏览（关键词组）
             for ph in paper_hashes:
-                keyword_group_manager.mark_paper_viewed_in_group(user_id, group_id, ph)
+                pass
 
         # 更新访问时间
         keyword_group_manager.update_group_access_time(user_id, group_id)
@@ -1256,7 +1473,7 @@ def api_change_password():
     # V2.6 优化：服务端分页，只标记当前页的文献为已浏览
     if page == 1:
         paper_hashes = [p["hash"] for p in paged_papers]
-        system.push_engine.mark_papers_as_seen(user_id, paper_hashes)
+        # 阅读阶段由用户手动选择；加载列表不再自动记为已读。
 
     # V2.6 优化：返回分页后的文献，包含完整分页信息
     total = len(scored_papers)
@@ -1295,7 +1512,6 @@ def api_save_paper():
 
     # 保存到指定组
     result = keyword_group_manager.save_paper_to_group(user_id, group_id, paper_hash)
-
     if result["success"]:
         return jsonify({"success": True, "message": "文献已收藏到该组"})
     else:
@@ -1321,14 +1537,33 @@ def api_unsave_paper():
     result = keyword_group_manager.unsave_paper_from_group(
         user_id, group_id, paper_hash
     )
-
     if result["success"]:
         return jsonify({"success": True, "message": "文献已从该组取消收藏"})
     else:
         return jsonify(result), 400
 
 
-# API: 获取文献在哪些组被收藏
+@app.route("/api/papers/reading-stage", methods=["POST"])
+@login_required
+def api_update_paper_reading_stage():
+    """更新论文在当前关键词组中的阅读阶段。"""
+    data = request.get_json() or {}
+    user_id = get_current_user_id()
+    paper_hash = data.get("paper_hash")
+    group_id = data.get("group_id")
+    reading_stage = data.get("reading_stage", "to_read")
+
+    if not paper_hash:
+        return jsonify({"success": False, "error": "缺少文献标识"}), 400
+    if not group_id:
+        return jsonify({"success": False, "error": "缺少关键词组ID"}), 400
+
+    result = keyword_group_manager.set_paper_reading_stage_in_group(
+        user_id, group_id, paper_hash, reading_stage
+    )
+    return jsonify(result), 200 if result.get("success") else 400
+
+
 @app.route("/api/papers/<paper_hash>/saved-groups", methods=["GET"])
 @login_required
 def api_get_paper_saved_groups(paper_hash):
@@ -1371,6 +1606,8 @@ def api_get_paper_saved_groups(paper_hash):
 def api_trigger_update():
     """手动触发文献更新 - 异步版本"""
     user_id = get_current_user_id()
+    data = request.get_json(silent=True) or {}
+    group_id = data.get("group_id")
 
     # 清理旧任务记录
     cleanup_old_tasks()
@@ -1387,13 +1624,21 @@ def api_trigger_update():
                         "status": "running",
                     }
                 ), 429
+        update_tasks[user_id] = {
+            "status": "running",
+            "result": None,
+            "started_at": datetime.now(),
+            "completed_at": None,
+            "message": "正在获取文献...",
+            "group_id": group_id,
+        }
 
     try:
         # 启动后台线程执行更新
         # 使用包装函数捕获所有异常
-        def wrapped_update_task(uid):
+        def wrapped_update_task(uid, gid):
             try:
-                run_update_task(uid)
+                run_update_task(uid, gid)
             except Exception as e:
                 import traceback
 
@@ -1403,7 +1648,7 @@ def api_trigger_update():
                 print(f"[包装线程] 线程即将结束: {uid}")
 
         thread = threading.Thread(
-            target=wrapped_update_task, args=(user_id,), name=f"UpdateThread-{user_id}"
+            target=wrapped_update_task, args=(user_id, group_id), name=f"UpdateThread-{user_id}"
         )
         thread.daemon = True
 
@@ -1416,6 +1661,7 @@ def api_trigger_update():
                 "message": "更新任务已启动，正在后台运行中",
                 "status": "started",
                 "thread_name": thread.name,
+                "group_id": group_id,
             }
         )
 
@@ -1500,9 +1746,19 @@ def api_get_stats():
 
     # 添加用户个人统计
     user_stats = system.push_engine.get_user_stats(user_id)
+    groups_summary = keyword_group_manager.get_user_groups_summary(user_id)
+    user_stats["total_seen"] = groups_summary.get("total_papers_viewed", 0)
+
+    cache_stats = system.cache.get_cache_stats()
 
     return jsonify(
-        {"success": True, "total_papers": user_total_papers, "user": user_stats}
+        {
+            "success": True,
+            "total_papers": cache_stats.get("cached_papers", 0),
+            "matched_papers": user_total_papers,
+            "cache": cache_stats,
+            "user": user_stats,
+        }
     )
 
 
@@ -1547,6 +1803,7 @@ def api_analyze_pending():
 
         # 分析未分析的文献
         analyzed_count = 0
+        translated_count = 0
         for paper in papers:
             if not paper.get("is_analyzed", False):
                 # 调用用户专属分析器
@@ -1584,6 +1841,10 @@ def api_analyze_pending():
 
                     # 缓存分析结果
                     paper_hash = paper.get("hash")
+                    normalized_abstract_cn = normalize_abstract_translation(abstract_cn)
+                    if not is_usable_abstract_translation(abstract, normalized_abstract_cn):
+                        normalized_abstract_cn = ""
+
                     if paper_hash:
                         system.cache.cache_analysis(
                             paper.get("title", ""),
@@ -1597,7 +1858,7 @@ def api_analyze_pending():
                                 "future_directions": to_str(
                                     analysis.get("future_directions", "")
                                 ),
-                                "abstract_cn": to_str(abstract_cn),
+                                "abstract_cn": normalized_abstract_cn,
                             },
                             paper_hash=paper_hash,
                         )
@@ -1618,13 +1879,60 @@ def api_analyze_pending():
                         system.cache.papers_cache[paper_hash]["future_directions"] = (
                             to_str(analysis.get("future_directions", ""))
                         )
-                        system.cache.papers_cache[paper_hash]["abstract_cn"] = to_str(
-                            abstract_cn
+                        system.cache.papers_cache[paper_hash]["abstract_cn"] = (
+                            normalized_abstract_cn
                         )
 
                     analyzed_count += 1
+            else:
+                abstract = paper.get("abstract", "")
+                paper_hash = paper.get("hash")
+                if (
+                    paper_hash
+                    and abstract
+                    and len(abstract) > 50
+                    and not is_usable_abstract_translation(abstract, paper.get("abstract_cn", ""))
+                ):
+                    translated = normalize_abstract_translation(
+                        user_analyzer.translate_abstract(abstract)
+                    )
+                    if translated and is_usable_abstract_translation(abstract, translated):
+                        cached_analysis = system.cache.get_cached_analysis(
+                            paper.get("title", ""), abstract
+                        ) or {}
+                        analysis_payload = {
+                            "main_findings": cached_analysis.get(
+                                "main_findings", paper.get("main_findings", "")
+                            ),
+                            "innovations": cached_analysis.get(
+                                "innovations", paper.get("innovations", "")
+                            ),
+                            "limitations": cached_analysis.get(
+                                "limitations", paper.get("limitations", "")
+                            ),
+                            "future_directions": cached_analysis.get(
+                                "future_directions", paper.get("future_directions", "")
+                            ),
+                            "abstract_cn": translated,
+                        }
+                        system.cache.cache_analysis(
+                            paper.get("title", ""),
+                            abstract,
+                            analysis_payload,
+                            paper_hash=paper_hash,
+                        )
+                        if paper_hash in system.cache.papers_cache:
+                            system.cache.papers_cache[paper_hash]["abstract_cn"] = translated
+                        paper["abstract_cn"] = translated
+                        translated_count += 1
 
-        return jsonify({"success": True, "analyzed_count": analyzed_count})
+        return jsonify(
+            {
+                "success": True,
+                "analyzed_count": analyzed_count,
+                "translated_count": translated_count,
+            }
+        )
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
 
@@ -1793,6 +2101,8 @@ def api_analyze_paper():
                             return str(v)
                         return str(v) if v else ""
 
+                    normalized_abstract_cn = normalize_abstract_translation(abstract_cn)
+
                     result = {
                         "main_findings": to_str(analysis.get("main_findings", "")),
                         "innovations": to_str(analysis.get("innovations", "")),
@@ -1800,9 +2110,7 @@ def api_analyze_paper():
                         "future_directions": to_str(
                             analysis.get("future_directions", "")
                         ),
-                        "abstract_cn": to_str(abstract_cn)
-                        if not abstract_cn.startswith("翻译失败")
-                        else "",
+                        "abstract_cn": normalized_abstract_cn,
                     }
 
                     # 保存到缓存
@@ -1874,14 +2182,14 @@ def api_analyze_paper():
                     return str(v)
                 return str(v) if v else ""
 
+            normalized_abstract_cn = normalize_abstract_translation(abstract_cn)
+
             result = {
                 "main_findings": to_str(analysis.get("main_findings", "")),
                 "innovations": to_str(analysis.get("innovations", "")),
                 "limitations": to_str(analysis.get("limitations", "")),
                 "future_directions": to_str(analysis.get("future_directions", "")),
-                "abstract_cn": to_str(abstract_cn)
-                if not abstract_cn.startswith("翻译失败")
-                else "",
+                "abstract_cn": normalized_abstract_cn,
             }
 
             # 保存到缓存和数据库
@@ -1909,6 +2217,7 @@ def api_ask_paper_question():
         return jsonify({"success": False, "error": "问题不能为空"}), 400
 
     try:
+        reviewer_started_at = time.perf_counter()
         paper = system.cache.get_paper(paper_hash)
         if not paper:
             return jsonify({"success": False, "error": "文献不存在"}), 404
@@ -1918,19 +2227,7 @@ def api_ask_paper_question():
         if not title or not abstract:
             return jsonify({"success": False, "error": "文献标题或摘要为空"}), 400
 
-        analysis_context = {
-            "main_findings": paper.get("main_findings", ""),
-            "innovations": paper.get("innovations", ""),
-            "limitations": paper.get("limitations", ""),
-            "future_directions": paper.get("future_directions", ""),
-            "abstract_cn": paper.get("abstract_cn", ""),
-        }
-
-        cached_analysis = system.cache.get_cached_analysis(title, abstract)
-        if cached_analysis:
-            for key, value in cached_analysis.items():
-                if not analysis_context.get(key):
-                    analysis_context[key] = value
+        analysis_context, structured_paper = build_reviewer_analysis_context(paper)
 
         user_analyzer = system.get_user_analyzer(user_id)
         result = user_analyzer.answer_question(
@@ -1957,11 +2254,13 @@ def api_reviewer_analysis():
     data = request.get_json() or {}
     paper_hash = data.get("paper_hash")
     preferred_skill_ids = data.get("skill_ids") or []
+    retry_single_skill_id = (data.get("retry_skill_id") or "").strip()
     force_refresh = bool(data.get("force_refresh", False))
 
     if not paper_hash:
         return jsonify({"success": False, "error": "缺少paper_hash参数"}), 400
 
+    reviewer_started_at = time.perf_counter()
     try:
         paper = system.cache.get_paper(paper_hash)
         if not paper:
@@ -1974,8 +2273,17 @@ def api_reviewer_analysis():
 
         enabled_skills = reviewer_skill_manager.list_enabled_skills(user_id)
         selected_skills = []
+        skill_selection_mode = "manual"
+        skill_selection_elapsed_ms = 0.0
 
-        if preferred_skill_ids:
+        if retry_single_skill_id:
+            skill_selection_mode = "single_retry"
+            selected_skills = reviewer_skill_manager.choose_skills(
+                user_id=user_id,
+                paper=paper,
+                preferred_skill_ids=[retry_single_skill_id],
+            )
+        elif preferred_skill_ids:
             selected_skills = reviewer_skill_manager.choose_skills(
                 user_id=user_id,
                 paper=paper,
@@ -1985,37 +2293,35 @@ def api_reviewer_analysis():
             prioritized = [s for s in enabled_skills if s.get("priority") is not None]
             if prioritized:
                 selected_skills = sorted(prioritized, key=lambda x: x["priority"])[:5]
+                skill_selection_mode = "priority"
             else:
-                user_analyzer = system.get_user_analyzer(user_id)
-                ai_selected_ids = user_analyzer.select_reviewer_skills(
-                    title=title,
-                    abstract=abstract,
-                    available_skills=enabled_skills,
+                skill_selection_mode = "rule"
+                selection_started_at = time.perf_counter()
+                selected_skills = reviewer_skill_manager.choose_skills(
+                    user_id=user_id,
+                    paper=paper,
                 )
-                if ai_selected_ids:
-                    selected_skills = [s for s in enabled_skills if s["id"] in ai_selected_ids]
+                skill_selection_elapsed_ms = (time.perf_counter() - selection_started_at) * 1000
                 if not selected_skills:
-                    selected_skills = reviewer_skill_manager.choose_skills(
-                        user_id=user_id,
-                        paper=paper,
+                    skill_selection_mode = "ai"
+                    selection_started_at = time.perf_counter()
+                    user_analyzer = system.get_user_analyzer(user_id)
+                    ai_selected_ids = user_analyzer.select_reviewer_skills(
+                        title=title,
+                        abstract=abstract,
+                        available_skills=enabled_skills,
                     )
+                    skill_selection_elapsed_ms = (time.perf_counter() - selection_started_at) * 1000
+                    if ai_selected_ids:
+                        selected_skills = [s for s in enabled_skills if s["id"] in ai_selected_ids]
+                if not selected_skills:
+                    skill_selection_mode = "fallback_all_enabled"
+                    selected_skills = enabled_skills[:5]
 
         if not selected_skills:
             return jsonify({"success": False, "error": "没有可用的 reviewer skills"}), 400
 
-        analysis_context = {
-            "main_findings": paper.get("main_findings", ""),
-            "innovations": paper.get("innovations", ""),
-            "limitations": paper.get("limitations", ""),
-            "future_directions": paper.get("future_directions", ""),
-            "abstract_cn": paper.get("abstract_cn", ""),
-        }
-
-        cached_analysis = system.cache.get_cached_analysis(title, abstract)
-        if cached_analysis:
-            for key, value in cached_analysis.items():
-                if not analysis_context.get(key):
-                    analysis_context[key] = value
+        analysis_context, structured_paper = build_reviewer_analysis_context(paper)
 
         selected_skill_payload = [
             {
@@ -2029,39 +2335,171 @@ def api_reviewer_analysis():
         ]
         selected_skill_ids = [skill["id"] for skill in selected_skills]
 
+        user_analyzer = system.get_user_analyzer(user_id)
+        model_name = getattr(user_analyzer, "model", "") or "unknown-model"
+
+        legacy_cached_review = None
         if not force_refresh:
-            cached_review = reviewer_analysis_cache_manager.get_cached_review(
+            legacy_cached_review = reviewer_analysis_cache_manager.get_cached_review(
                 user_id=user_id,
                 paper_hash=paper_hash,
                 skill_ids=selected_skill_ids,
             )
-            if cached_review:
-                return jsonify(
-                    {
-                        "success": True,
-                        "cached": True,
-                        "cache_updated_at": cached_review["updated_at"],
-                        "selected_skills": cached_review["selected_skills"],
-                        "review": cached_review["review"],
-                    }
-                )
         else:
+            if not retry_single_skill_id:
+                reviewer_analysis_cache_manager.delete_all_reviews_for_paper(
+                    user_id=user_id,
+                    paper_hash=paper_hash,
+                )
+                reviewer_analysis_cache_manager.delete_all_skill_results_for_paper(
+                    user_id=user_id,
+                    paper_hash=paper_hash,
+                )
             reviewer_analysis_cache_manager.delete_cached_review(
                 user_id=user_id,
                 paper_hash=paper_hash,
                 skill_ids=selected_skill_ids,
             )
+            reviewer_analysis_cache_manager.delete_cached_skill_results(
+                user_id=user_id,
+                paper_hash=paper_hash,
+                skill_ids=selected_skill_ids,
+                prompt_version=REVIEWER_SKILL_PROMPT_VERSION,
+                model_name=model_name,
+            )
 
-        user_analyzer = system.get_user_analyzer(user_id)
-        result = user_analyzer.review_paper_with_skills(
-            title=title,
-            abstract=abstract,
-            skills=selected_skills,
-            analysis_context=analysis_context,
+        if not getattr(user_analyzer, "api_key", None):
+            return jsonify({"success": False, "error": "未配置API Key，请先在设置中配置后再使用 Reviewer 视角分析"}), 400
+
+        sections = []
+        skill_hits = 0
+        skill_misses = 0
+        legacy_migrations = 0
+        skill_cache_details = []
+        legacy_sections = {}
+        if legacy_cached_review:
+            for section in (legacy_cached_review.get("review") or {}).get("sections", []):
+                if section.get("skill_id"):
+                    legacy_sections[section["skill_id"]] = section
+
+        skill_timings = []
+        for skill in selected_skills:
+            skill_started_at = time.perf_counter()
+            cached_skill = None
+            if not force_refresh:
+                cached_skill = reviewer_analysis_cache_manager.get_cached_skill_result(
+                    user_id=user_id,
+                    paper_hash=paper_hash,
+                    skill_id=skill["id"],
+                    prompt_version=REVIEWER_SKILL_PROMPT_VERSION,
+                    model_name=model_name,
+                )
+
+            if cached_skill:
+                section = cached_skill["section"]
+                section["cache_status"] = "hit"
+                sections.append(section)
+                skill_hits += 1
+                skill_cache_details.append({"skill_id": skill["id"], "status": "hit"})
+                skill_timings.append(
+                    {
+                        "skill_id": skill["id"],
+                        "status": "hit",
+                        "elapsed_ms": round((time.perf_counter() - skill_started_at) * 1000, 1),
+                    }
+                )
+                continue
+
+            legacy_section = legacy_sections.get(skill["id"])
+            if legacy_section:
+                section = dict(legacy_section)
+                section["cache_status"] = "legacy_migrated"
+                reviewer_analysis_cache_manager.cache_skill_result(
+                    user_id=user_id,
+                    paper_hash=paper_hash,
+                    skill=skill,
+                    prompt_version=REVIEWER_SKILL_PROMPT_VERSION,
+                    model_name=model_name,
+                    section=section,
+                    structured_paper=structured_paper,
+                )
+                sections.append(section)
+                skill_hits += 1
+                legacy_migrations += 1
+                skill_cache_details.append({"skill_id": skill["id"], "status": "legacy_migrated"})
+                skill_timings.append(
+                    {
+                        "skill_id": skill["id"],
+                        "status": "legacy_migrated",
+                        "elapsed_ms": round((time.perf_counter() - skill_started_at) * 1000, 1),
+                    }
+                )
+                continue
+
+            section = user_analyzer.review_paper_with_single_skill(
+                title=title,
+                abstract=abstract,
+                skill=skill,
+                analysis_context=analysis_context,
+                max_retries=1,
+            )
+            section["cache_status"] = "miss"
+            is_problematic_section = section.get("status") in {"error", "warning"}
+            if not is_problematic_section:
+                reviewer_analysis_cache_manager.cache_skill_result(
+                    user_id=user_id,
+                    paper_hash=paper_hash,
+                    skill=skill,
+                    prompt_version=REVIEWER_SKILL_PROMPT_VERSION,
+                    model_name=model_name,
+                    section=section,
+                    structured_paper=structured_paper,
+                )
+            sections.append(section)
+            skill_misses += 1
+            skill_cache_details.append(
+                {
+                    "skill_id": skill["id"],
+                    "status": "miss_problematic" if is_problematic_section else "miss",
+                }
+            )
+            skill_timings.append(
+                {
+                    "skill_id": skill["id"],
+                    "status": "miss_problematic" if is_problematic_section else "miss",
+                    "elapsed_ms": round((time.perf_counter() - skill_started_at) * 1000, 1),
+                }
+            )
+
+        summary_started_at = time.perf_counter()
+        reused_cached_summary = False
+        if (
+            not force_refresh
+            and skill_misses == 0
+            and legacy_cached_review
+            and (legacy_cached_review.get("review") or {}).get("summary")
+        ):
+            summary = (legacy_cached_review.get("review") or {}).get("summary", "")
+            reused_cached_summary = True
+        else:
+            summary = user_analyzer.summarize_reviewer_sections(
+                title=title,
+                abstract=abstract,
+                sections=sections,
+            )
+        summary_elapsed_ms = (time.perf_counter() - summary_started_at) * 1000
+        result = {"sections": sections, "summary": summary}
+        total_elapsed_ms = (time.perf_counter() - reviewer_started_at) * 1000
+        print(
+            f"[Reviewer Cache] paper={paper_hash} hits={skill_hits} misses={skill_misses} legacy_migrations={legacy_migrations} "
+            f"model={model_name} prompt={REVIEWER_SKILL_PROMPT_VERSION}"
         )
-
-        if result.get("error"):
-            return jsonify({"success": False, "error": result["error"]}), 400
+        print(
+            f"[Reviewer Timing] paper={paper_hash} total_ms={total_elapsed_ms:.1f} "
+            f"skill_select_mode={skill_selection_mode} skill_select_ms={skill_selection_elapsed_ms:.1f} "
+            f"summary_ms={summary_elapsed_ms:.1f} summary_source={'cache' if reused_cached_summary else 'model'}"
+        )
+        print(f"[Reviewer Timing] skill_breakdown={skill_timings}")
 
         reviewer_analysis_cache_manager.cache_review(
             user_id=user_id,
@@ -2070,13 +2508,29 @@ def api_reviewer_analysis():
             selected_skills=selected_skill_payload,
             review=result,
         )
-
         return jsonify(
             {
                 "success": True,
-                "cached": False,
+                "cached": skill_misses == 0,
                 "selected_skills": selected_skill_payload,
                 "review": result,
+                "cache": {
+                    "mode": "skill",
+                    "skill_hits": skill_hits,
+                    "skill_misses": skill_misses,
+                    "legacy_migrations": legacy_migrations,
+                    "details": skill_cache_details,
+                    "prompt_version": REVIEWER_SKILL_PROMPT_VERSION,
+                    "model_name": model_name,
+                    "summary_source": "cache" if reused_cached_summary else "model",
+                    "timing": {
+                        "total_ms": round(total_elapsed_ms, 1),
+                        "skill_select_mode": skill_selection_mode,
+                        "skill_select_ms": round(skill_selection_elapsed_ms, 1),
+                        "summary_ms": round(summary_elapsed_ms, 1),
+                        "skill_breakdown": skill_timings,
+                    },
+                },
             }
         )
     except Exception as e:
@@ -2096,6 +2550,33 @@ def api_reviewer_analysis_history():
     try:
         history = reviewer_analysis_cache_manager.list_history(user_id, paper_hash)
         return jsonify({"success": True, "history": history})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/papers/reviewer-analysis/history/delete", methods=["POST"])
+@login_required
+def api_reviewer_analysis_history_delete():
+    user_id = get_current_user_id()
+    data = request.get_json() or {}
+    paper_hash = data.get("paper_hash")
+    skill_ids = data.get("skill_ids") or []
+
+    if not paper_hash:
+        return jsonify({"success": False, "error": "缺少paper_hash参数"}), 400
+
+    if not isinstance(skill_ids, list) or not skill_ids:
+        return jsonify({"success": False, "error": "缺少skill_ids参数"}), 400
+
+    try:
+        deleted = reviewer_analysis_cache_manager.delete_cached_review(
+            user_id=user_id,
+            paper_hash=paper_hash,
+            skill_ids=[str(skill_id) for skill_id in skill_ids],
+        )
+        if not deleted:
+            return jsonify({"success": False, "error": "未找到对应历史缓存"}), 404
+        return jsonify({"success": True})
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
 
