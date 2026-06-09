@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: research-agent-q
+    env: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --timeout 180
+    healthCheckPath: /api/health
+    envVars:
+      - key: LOCAL_ONLY_MODE
+        value: "False"
+      - key: WEB_DEBUG
+        value: "False"
+      - key: API_PROVIDER
+        value: deepseek
+      - key: DEEPSEEK_BASE_URL
+        value: https://api.deepseek.com
+      - key: MODEL
+        value: deepseek-v4-flash
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ENCRYPTION_KEY
+        generateValue: true
